@@ -1,0 +1,9 @@
+[package]
+name = "knui-wire"
+version = "0.0.1"
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

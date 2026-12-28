@@ -1,0 +1,12 @@
+# This profile allows everything. It only exists to let knui's web engine create user namespaces,
+# which Chromium's sandbox needs and Ubuntu blocks for programs without a profile.
+#
+# The cost: the engine is built in a home folder, so any program that already runs as a user can
+# put itself at this path in that user's home and get user namespaces too.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile knui-web "@{HOME}/{,**/}knui/target/{debug,release}/knui-web" flags=(unconfined) {
+  userns,
+}

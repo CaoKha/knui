@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/knui-core", "crates/knui-terminal"]
+members = ["crates/knui-core", "crates/knui-terminal", "crates/knui-web", "crates/knui-wire"]
 exclude = [".local"]
 
 [workspace.package]
@@ -8,6 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 knui-terminal = { path = "crates/knui-terminal" }
+knui-wire = { path = "crates/knui-wire" }
 
 [profile.release]
 codegen-units = 16

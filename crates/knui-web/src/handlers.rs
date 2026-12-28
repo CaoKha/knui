@@ -1,0 +1,485 @@
+//! What CEF calls, on its own threads. Each handler only passes on what it was told.
+
+use std::ffi::c_int;
+use std::path::Path;
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use cef::*;
+use knui_wire::{Event, Key, Keys, PageId, ParentWindow, Shortcut};
+
+use crate::Input;
+use crate::downloads::PageDownloads;
+use crate::questions::{PageDialogs, PageFiles, PageMenus, PagePermissions};
+
+/// Chromium features that crash in CEF's Linux build: without the first, a page's WebAssembly reading
+/// out of bounds ends its process, and the second can end the network process.
+const BROKEN_FEATURES: &str = "WebAssemblyTrapHandler,ConnectionAllowlists";
+
+/// `ready` hears when pages can be opened.
+/// `scale` is how many pixels a dot of a page has.
+pub(crate) fn app(scale: f64, ready: SyncSender<()>) -> App {
+    EngineApp::new(scale, Startup::new(ready))
+}
+
+/// The size of a window that a page opens without saying one, in points.
+const POPUP: (c_int, c_int) = (800, 600);
+
+/// A page, or a window that a page opened. Each has a browser of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Place {
+    Page(PageId),
+    /// Its opener's browser and its number there tell it from others.
+    Popup {
+        page: PageId,
+        opener: c_int,
+        number: c_int,
+    },
+}
+
+impl Place {
+    /// The page that it belongs to.
+    pub(crate) fn page(self) -> PageId {
+        match self {
+            Self::Page(page) | Self::Popup { page, .. } => page,
+        }
+    }
+}
+
+/// Where the handlers of a place send what CEF tells them.
+#[derive(Clone)]
+pub(crate) struct Outlet {
+    pub(crate) place: Place,
+    pub(crate) inputs: SyncSender<Input>,
+    /// Where files are saved.
+    pub(crate) downloads: Arc<Path>,
+    /// The page that may take the keyboard. CEF asks on its own thread, and needs the answer at once.
+    pub(crate) keyboard: Arc<Mutex<Option<PageId>>>,
+}
+
+impl Outlet {
+    pub(crate) fn send(&self, input: Input) {
+        // It fails only while the engine stops, and then nobody needs the message.
+        let _ = self.inputs.send(input);
+    }
+
+    pub(crate) fn event(&self, event: Event) {
+        self.send(Input::Event(event));
+    }
+
+    /// What CEF calls for this place.
+    fn client(self) -> Client {
+        let (display, focus, keyboard) = match self.place {
+            Place::Page(_) => (
+                PageDisplay::new(self.clone()),
+                Some(PageFocus::new(self.clone())),
+                Some(PageKeyboard::new(self.clone())),
+            ),
+            // A window of its own: the system gives it the keyboard, and the app's keys don't count.
+            Place::Popup { .. } => (PopupDisplay::new(self.clone()), None, None),
+        };
+        PageClient::new(Handlers {
+            life: PageLife::new(self.clone()),
+            display,
+            focus,
+            keyboard,
+            requests: PageRequests::new(self.clone()),
+            loads: PageLoads::new(self.clone()),
+            downloads: PageDownloads::new(self.clone()),
+            permissions: PagePermissions::new(self.clone()),
+            dialogs: PageDialogs::new(self.clone()),
+            files: PageFiles::new(self.clone()),
+            menus: PageMenus::new(self),
+        })
+    }
+}
+
+/// Starts opening a page, which [`Input::Created`] then reports.
+pub(crate) fn open(parent: ParentWindow, url: &str, outlet: Outlet) -> bool {
+    // The app resizes the page to its window as soon as it is in there.
+    let first_size = Rect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    let window = WindowInfo {
+        runtime_style: RuntimeStyle::ALLOY,
+        ..WindowInfo::default().set_as_child(parent.0.into(), &first_size)
+    };
+    let settings = BrowserSettings::default();
+    browser_host_create_browser(
+        Some(&window),
+        Some(&mut outlet.client()),
+        Some(&url.into()),
+        Some(&settings),
+        None,
+        None,
+    ) == 1
+}
+
+/// How many pixels a point of a page has. Only on the thread that CEF calls its handlers on.
+fn scale() -> f32 {
+    cef::display_get_primary().map_or(1.0, |display| display.device_scale_factor())
+}
+
+/// The site of an address, as a user can safely read it.
+pub(crate) fn site(address: Option<&CefString>) -> String {
+    CefString::from(&format_url_for_security_display(address)).to_string()
+}
+
+/// The site that a browser shows.
+pub(crate) fn site_of(browser: Option<&mut Browser>) -> String {
+    let frame = browser.and_then(|browser| browser.main_frame());
+    let address = frame.map(|frame| CefString::from(&frame.url()));
+    site(address.as_ref())
+}
+
+/// The shortcut that a key press in a page means.
+fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
+    if event.type_ != KeyEventType::RAWKEYDOWN {
+        return None;
+    }
+    let held = |flag: sys::cef_event_flags_t| event.modifiers & flag.0 != 0;
+    // Windows' key codes, on every system.
+    let key = match u8::try_from(event.windows_key_code).ok()? {
+        0x21 => Key::PageUp,
+        0x22 => Key::PageDown,
+        code if code.is_ascii_uppercase() || code.is_ascii_digit() => Key::Char(code.into()),
+        _ => return None,
+    };
+    Shortcut::from_keys(Keys {
+        ctrl: held(sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN),
+        shift: held(sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN),
+        alt: held(sys::cef_event_flags_t::EVENTFLAG_ALT_DOWN),
+        key,
+    })
+}
+
+wrap_app! {
+    struct EngineApp { scale: f64, startup: BrowserProcessHandler }
+
+    impl App {
+        fn on_before_command_line_processing(&self, _process: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            let Some(line) = command_line else { return };
+            for switch in ["no-startup-window", "disable-component-update", "disable-background-networking", "disable-sync"] {
+                line.append_switch(Some(&switch.into()));
+            }
+            let disabled = CefString::from(&line.switch_value(Some(&"disable-features".into()))).to_string();
+            let disabled = if disabled.is_empty() { BROKEN_FEATURES.to_owned() } else { format!("{disabled},{BROKEN_FEATURES}") };
+            for (switch, value) in [
+                // The app's windows are X11 windows.
+                ("ozone-platform", "x11"),
+                // A locked or missing keyring would hold up the start. The profile folder is private instead.
+                ("password-store", "basic"),
+                ("disable-features", &disabled),
+                ("force-device-scale-factor", &self.scale.to_string()),
+            ] {
+                line.append_switch_with_value(Some(&switch.into()), Some(&value.into()));
+            }
+        }
+
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(self.startup.clone())
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct Startup { ready: SyncSender<()> }
+
+    impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            let _ = self.ready.send(());
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Handlers {
+    life: LifeSpanHandler,
+    display: DisplayHandler,
+    focus: Option<FocusHandler>,
+    keyboard: Option<KeyboardHandler>,
+    requests: RequestHandler,
+    loads: LoadHandler,
+    downloads: DownloadHandler,
+    permissions: PermissionHandler,
+    dialogs: JsdialogHandler,
+    files: DialogHandler,
+    menus: ContextMenuHandler,
+}
+
+wrap_client! {
+    struct PageClient { handlers: Handlers }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(self.handlers.life.clone())
+        }
+
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(self.handlers.display.clone())
+        }
+
+        fn focus_handler(&self) -> Option<FocusHandler> {
+            self.handlers.focus.clone()
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            self.handlers.keyboard.clone()
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(self.handlers.requests.clone())
+        }
+
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(self.handlers.loads.clone())
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(self.handlers.downloads.clone())
+        }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(self.handlers.menus.clone())
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(self.handlers.permissions.clone())
+        }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(self.handlers.dialogs.clone())
+        }
+
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(self.handlers.files.clone())
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct PageLife { outlet: Outlet }
+
+    impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            number: c_int,
+            url: Option<&CefString>,
+            _name: Option<&CefString>,
+            disposition: WindowOpenDisposition,
+            gesture: c_int,
+            _features: Option<&PopupFeatures>,
+            window: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra: Option<&mut Option<DictionaryValue>>,
+            _no_script: Option<&mut c_int>,
+        ) -> c_int {
+            const BLOCK: c_int = 1;
+            let (Some(browser), Some(client)) = (browser, client) else { return BLOCK };
+            if gesture == 0 {
+                return BLOCK;
+            }
+            let page = self.outlet.place.page();
+            if disposition != WindowOpenDisposition::NEW_POPUP {
+                if let Some(url) = url {
+                    self.outlet.event(Event::NewPage { beside: page, url: url.to_string() });
+                }
+                return BLOCK;
+            }
+            let place = Place::Popup { page, opener: browser.identifier(), number };
+            *client = Some(Outlet { place, ..self.outlet.clone() }.client());
+            if let Some(window) = window {
+                // The page says it in points, and CEF would take them for pixels.
+                let scale = scale();
+                let pixels = |points: c_int, usual| {
+                    let points = if points > 0 { points } else { usual };
+                    (points as f32 * scale).round() as c_int
+                };
+                let Rect { width, height, .. } = window.bounds;
+                window.bounds.width = pixels(width, POPUP.0);
+                window.bounds.height = pixels(height, POPUP.1);
+            }
+            0
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser && let Some(host) = browser.host() {
+                // An X11 window number has 32 bits, though CEF has it in 64.
+                let window = host.window_handle() as u32;
+                self.outlet.send(Input::Created { place: self.outlet.place, host, window, scale: scale() });
+            }
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.outlet.send(Input::Closed(self.outlet.place));
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct PageDisplay { outlet: Outlet }
+
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            if let Some(url) = url && frame.is_some_and(|frame| frame.is_main() == 1) {
+                self.outlet.event(Event::Url { page: self.outlet.place.page(), url: url.to_string() });
+            }
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title {
+                self.outlet.event(Event::Title { page: self.outlet.place.page(), title: title.to_string() });
+            }
+        }
+    }
+}
+
+// The window of a popup has no address bar, so its title starts with the site.
+wrap_display_handler! {
+    struct PopupDisplay { outlet: Outlet }
+
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            if frame.is_some_and(|frame| frame.is_main() == 1) {
+                self.outlet.send(Input::Name { place: self.outlet.place, name: site(url) });
+            }
+        }
+
+        fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title {
+                let name = format!("{} – {title}", site_of(browser));
+                self.outlet.send(Input::Name { place: self.outlet.place, name });
+            }
+        }
+    }
+}
+
+wrap_focus_handler! {
+    struct PageFocus { outlet: Outlet }
+
+    impl FocusHandler {
+        /// Chromium wants the keyboard after each load, and also 100 ms after a key that went past the
+        /// page. Returns 1 to refuse.
+        fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> c_int {
+            let keyboard = self.outlet.keyboard.lock().unwrap_or_else(PoisonError::into_inner);
+            let loads = source == sys::cef_focus_source_t::FOCUS_SOURCE_NAVIGATION.into();
+            c_int::from(loads || *keyboard != Some(self.outlet.place.page()))
+        }
+
+        fn on_got_focus(&self, _browser: Option<&mut Browser>) {
+            self.outlet.event(Event::Focused(self.outlet.place.page()));
+        }
+
+        fn on_take_focus(&self, _browser: Option<&mut Browser>, next: c_int) {
+            self.outlet.event(Event::TabbedOut { page: self.outlet.place.page(), backward: next == 0 });
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct PageKeyboard { outlet: Outlet }
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut sys::XEvent>,
+            _is_shortcut: Option<&mut c_int>,
+        ) -> c_int {
+            let Some(shortcut) = event.and_then(shortcut) else { return 0 };
+            let held = event.is_some_and(|event| event.modifiers & sys::cef_event_flags_t::EVENTFLAG_IS_REPEAT.0 != 0);
+            if shortcut.repeats() || !held {
+                self.outlet.event(Event::Shortcut(shortcut));
+            }
+            1
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct PageLoads { outlet: Outlet }
+
+    impl LoadHandler {
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, loading: c_int, back: c_int, forward: c_int) {
+            if let Place::Page(page) = self.outlet.place {
+                self.outlet.event(Event::Loading {
+                    page,
+                    loading: loading == 1,
+                    can_go_back: back == 1,
+                    can_go_forward: forward == 1,
+                });
+            }
+        }
+
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+            if frame.is_some_and(|frame| frame.is_main() == 1) {
+                self.outlet.send(Input::NewDocument(self.outlet.place));
+            }
+        }
+
+        /// Chromium shows why. It doesn't count the address as the page's, but the user went there.
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            code: Errorcode,
+            _text: Option<&CefString>,
+            url: Option<&CefString>,
+        ) {
+            // Aborted: stopped, replaced by another load, or a download after all.
+            if code == sys::cef_errorcode_t::ERR_ABORTED.into() || frame.is_none_or(|frame| frame.is_main() == 0) {
+                return;
+            }
+            let place = self.outlet.place;
+            self.outlet.send(Input::NewDocument(place));
+            match place {
+                Place::Page(page) => {
+                    let url = url.map(CefString::to_string).unwrap_or_default();
+                    self.outlet.event(Event::Url { page, url });
+                }
+                Place::Popup { .. } => self.outlet.send(Input::Name { place, name: site(url) }),
+            }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct PageRequests { outlet: Outlet }
+
+    impl RequestHandler {
+        /// A click with Ctrl or the middle button.
+        fn on_open_urlfrom_tab(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+            disposition: WindowOpenDisposition,
+            gesture: c_int,
+        ) -> c_int {
+            if disposition == WindowOpenDisposition::CURRENT_TAB {
+                return 0;
+            }
+            if let Some(url) = url && gesture == 1 {
+                self.outlet.event(Event::NewPage { beside: self.outlet.place.page(), url: url.to_string() });
+            }
+            1
+        }
+
+        fn on_render_process_terminated(
+            &self,
+            _browser: Option<&mut Browser>,
+            _status: TerminationStatus,
+            _code: c_int,
+            _reason: Option<&CefString>,
+        ) {
+            self.outlet.send(Input::Crashed(self.outlet.place));
+        }
+    }
+}

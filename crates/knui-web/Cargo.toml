@@ -1,0 +1,12 @@
+[package]
+name = "knui-web"
+version = "0.0.1"
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+cef = { version = "=158.1.0", default-features = false, features = ["sandbox"] }
+knui-wire.workspace = true
+rustix = { version = "1", features = ["process", "stdio"] }
+x11rb = { version = "0.13", features = ["resource_manager", "xinput"] }
