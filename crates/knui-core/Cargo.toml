@@ -1,0 +1,12 @@
+[package]
+name = "knui-core"
+version = "0.0.1"
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"
