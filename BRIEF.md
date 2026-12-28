@@ -12,7 +12,7 @@ herdr-app runs agents in persistent terminals but has no browser engine. The ear
 
 - Orchestrator: spaces, tabs and split panes; persistent terminals owned by a process separate from the UI; an agent list with status (working, blocked, done, idle).
 - Web engine: a pane that loads real sites, takes keyboard, pointer and wheel input, and keeps logins in its own profile across restarts.
-- Browser scope: engine in a pane plus basic navigation, popups, clipboard and a persistent profile. No extensions, bookmarks, history page or sync. Agent control of a pane comes later, opt-in per pane, with a separate profile by default.
+- Browser scope: engine in a pane plus basic navigation, popups, clipboard and a persistent profile. Ads and trackers are blocked by the engine itself, with a switch per site. No extensions, bookmarks, history page or sync. Agent control of a pane comes later, opt-in per pane, with a separate profile by default.
 - All code we write is Rust, with no JS in the app itself. Libraries are chosen for performance.
 - Keep orchestration logic separate from UI and engine code, so a mobile client can reuse it.
 

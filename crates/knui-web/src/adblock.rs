@@ -3,7 +3,8 @@
 
 use std::env;
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{self, BufReader};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -12,6 +13,7 @@ use adblock::cosmetic_filter_cache::ProceduralOrActionFilter;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use adblock::request::Request;
 use adblock::resources::{PermissionMask, Resource};
+use adblock::url_parser::parse_url;
 use anyhow::Context;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -19,14 +21,18 @@ use base64::prelude::BASE64_STANDARD;
 /// The lists, and what page scripts their rules may use besides the harmless ones.
 const LISTS: [(&str, PermissionMask); 2] = [
     // uBlock Origin's own. With this it may also change what a site answers.
-    ("ublock.txt", PermissionMask::from_bits(1)),
+    (knui_wire::BLOCKLIST, PermissionMask::from_bits(1)),
     ("easylist.txt", PermissionMask::from_bits(0)),
 ];
 
+/// The folder with the rules. Chromium's other processes know it too, but not the engine's arguments.
+fn folder() -> Option<PathBuf> {
+    env::var_os(knui_wire::ADBLOCK).map(PathBuf::from)
+}
+
 /// The rules of these types, or none if they can't be read.
 fn rules(rule_types: RuleTypes) -> Engine {
-    // Chromium's other processes have it too, but not the engine's arguments.
-    let Some(folder) = env::var_os(knui_wire::ADBLOCK).map(PathBuf::from) else {
+    let Some(folder) = folder() else {
         return Engine::default();
     };
     read(&folder, rule_types).unwrap_or_else(|error| {
@@ -51,6 +57,44 @@ fn read(folder: &Path, rule_types: RuleTypes) -> anyhow::Result<Engine> {
     let mut engine = Engine::new_with_filter_set(rules);
     engine.use_resources(resources);
     Ok(engine)
+}
+
+/// The sites whose ads the user allows. The app changes the file while it is open here.
+#[derive(Default)]
+struct Allowed(Option<File>);
+
+impl Allowed {
+    fn open() -> Self {
+        Self(folder().and_then(|folder| File::open(folder.join(knui_wire::ALLOWED_SITES)).ok()))
+    }
+
+    /// Whether the site at this address is one.
+    fn has(&self, address: &str) -> bool {
+        // Ads stay out if the sites can't be read.
+        let sites = self.read().unwrap_or_default();
+        let is_it = |site: &str| {
+            sites
+                .split(|byte| *byte == b'\n')
+                .any(|line| line == site.as_bytes())
+        };
+        parse_url(address).is_some_and(|url| is_it(url.hostname()))
+    }
+
+    /// Without a position of its own: the processes of pages share the file.
+    fn read(&self) -> io::Result<Vec<u8>> {
+        let mut text = Vec::new();
+        let mut part = [0; 4096];
+        if let Some(file) = &self.0 {
+            loop {
+                let read = file.read_at(&mut part, text.len() as u64)?;
+                if read == 0 {
+                    break;
+                }
+                text.extend_from_slice(&part[..read]);
+            }
+        }
+        Ok(text)
+    }
 }
 
 /// What to do with a request.
@@ -80,13 +124,27 @@ impl Harmless {
 }
 
 /// The rules for requests. It blocks nothing if there are none.
-#[derive(Default)]
-pub(crate) struct Requests(OnceLock<Engine>);
+pub(crate) struct Requests {
+    rules: OnceLock<Engine>,
+    allowed: Allowed,
+}
 
 impl Requests {
+    pub(crate) fn new() -> Self {
+        Self {
+            rules: OnceLock::new(),
+            allowed: Allowed::open(),
+        }
+    }
+
+    /// Whether the page at this address may load ads.
+    pub(crate) fn allows(&self, page: &str) -> bool {
+        self.allowed.has(page)
+    }
+
     /// Reads the rules, unless another thread has or does: then it waits for that.
     pub(crate) fn rules(&self) -> &Engine {
-        self.0.get_or_init(|| rules(RuleTypes::NetworkOnly))
+        self.rules.get_or_init(|| rules(RuleTypes::NetworkOnly))
     }
 
     /// `kind` is what filter lists call it, `from` the address of what asks for it.
@@ -104,14 +162,25 @@ impl Requests {
 }
 
 /// The rules for what pages hide and run.
-pub(crate) struct Hiding(Engine);
+pub(crate) struct Hiding {
+    rules: Engine,
+    allowed: Allowed,
+}
 
 impl Hiding {
     /// In the process that Chromium copies for each page, which can still read files then. So the pages share them.
     pub(crate) fn for_pages() -> Option<Self> {
         let has = |argument| env::args_os().any(|given| given == argument);
         let copied = has("--type=zygote") && !has("--no-zygote-sandbox");
-        copied.then(|| Self(rules(RuleTypes::CosmeticOnly)))
+        copied.then(|| Self {
+            rules: rules(RuleTypes::CosmeticOnly),
+            allowed: Allowed::open(),
+        })
+    }
+
+    /// Whether the page at this address may show ads.
+    pub(crate) fn allows(&self, page: &str) -> bool {
+        self.allowed.has(page)
     }
 
     /// What a document at this address runs before its own scripts. It leaves out the rules for all sites that name a
@@ -120,7 +189,7 @@ impl Hiding {
         if !url.starts_with("http") {
             return None;
         }
-        let found = self.0.url_cosmetic_resources(url);
+        let found = self.rules.url_cosmetic_resources(url);
         let mut css = String::new();
         // A rule each: Chromium drops a whole rule for one selector that it doesn't know.
         for selector in &found.hide_selectors {
@@ -151,10 +220,17 @@ impl Hiding {
 mod tests {
     use super::*;
 
+    fn with(rules: Engine) -> Requests {
+        Requests {
+            rules: rules.into(),
+            allowed: Allowed::default(),
+        }
+    }
+
     fn requests(rules: &str) -> Requests {
         let mut set = FilterSet::new(false);
         set.add_filter_list(rules.into(), ParseOptions::default());
-        Requests(Engine::new_with_filter_set(set).into())
+        with(Engine::new_with_filter_set(set))
     }
 
     #[test]
@@ -197,7 +273,7 @@ mod tests {
             "content": BASE64_STANDARD.encode("(() => {})();"),
         });
         engine.use_resources([serde_json::from_value::<Resource>(noop).unwrap()]);
-        let verdict = Requests(engine.into()).judge(
+        let verdict = with(engine).judge(
             "https://ads.example/a.js",
             "https://news.example",
             "script",
@@ -224,7 +300,10 @@ mod tests {
         let rules = "news.example##.sponsored\nnews.example##.ad:style(height: 0)\nshop.example##.banner\n\
              news.example##.open:not(\nnews.example##.spy:style(background: url(//spy.example))";
         set.add_filter_list(rules.into(), ParseOptions::default());
-        let hiding = Hiding(Engine::new_with_filter_set(set));
+        let hiding = Hiding {
+            rules: Engine::new_with_filter_set(set),
+            allowed: Allowed::default(),
+        };
         let script = hiding.script("https://www.news.example/today").unwrap();
         assert!(
             script.contains(".sponsored{display:none!important}"),
@@ -240,17 +319,33 @@ mod tests {
     }
 
     #[test]
+    fn a_site_can_be_allowed_while_the_file_is_open() {
+        let path = env::temp_dir().join(format!("knui-allowed-{}", std::process::id()));
+        fs::write(&path, "").unwrap();
+        let allowed = Allowed(Some(File::open(&path).unwrap()));
+        let has = |address: &str| allowed.has(address);
+        assert!(!has("https://news.example/today"));
+        fs::write(&path, "a.example\nnews.example\n").unwrap();
+        assert!(has("https://news.example:8080/today"));
+        for other in [
+            "https://www.news.example/",
+            "https://example/",
+            "about:blank",
+            "",
+        ] {
+            assert!(!has(other), "{other}");
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn without_rules_everything_loads() {
         let error = read(Path::new("/nonexistent"), RuleTypes::All)
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains("ublock.txt"));
-        let verdict = Requests(Engine::default().into()).judge(
-            "https://ads.example/a.js",
-            "",
-            "script",
-            "GET",
-        );
+        let verdict =
+            with(Engine::default()).judge("https://ads.example/a.js", "", "script", "GET");
         assert_eq!(verdict, Verdict::Load);
     }
 }

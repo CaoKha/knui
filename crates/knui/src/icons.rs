@@ -42,6 +42,8 @@ icons! {
     PULL "pull"
     PYTHON "python"
     RELOAD "reload"
+    SHIELD "shield"
+    SHIELD_OFF "shield-off"
     SPLIT_DOWN "split-down"
     SPLIT_RIGHT "split-right"
     TERMINAL "terminal"

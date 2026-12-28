@@ -318,7 +318,8 @@ wrap_life_span_handler! {
             }
             let address = url.map(CefString::to_string).unwrap_or_default();
             let from = address_of(Some(&mut *browser));
-            if self.outlet.requests.judge(&address, &from, "popup", "GET") != Verdict::Load {
+            let requests = &self.outlet.requests;
+            if !requests.allows(&from) && requests.judge(&address, &from, "popup", "GET") != Verdict::Load {
                 return BLOCK;
             }
             let page = self.outlet.place.page();
@@ -528,16 +529,22 @@ wrap_request_context_handler! {
         fn resource_request_handler(
             &self,
             browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _is_navigation: c_int,
             _is_download: c_int,
             initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut c_int>,
         ) -> Option<ResourceRequestHandler> {
+            let shown = address_of(browser);
             let from = initiator.map(CefString::to_string).unwrap_or_default();
             // A sandboxed frame has no address that says whose it is.
-            let from = if from.starts_with("http") { from } else { address_of(browser) };
+            let from = if from.starts_with("http") { from } else { shown.clone() };
+            // The browser may still have the address of the page before.
+            let is_page = frame.is_none_or(|frame| frame.is_main() == 1);
+            if self.requests.allows(if is_page { &from } else { &shown }) {
+                return None;
+            }
             let request = request?;
             let url = CefString::from(&request.url()).to_string();
             let method = CefString::from(&request.method()).to_string();
@@ -642,6 +649,15 @@ wrap_render_process_handler! {
             let url = CefString::from(&frame.url()).to_string();
             // An empty frame has no address, but its page can write into it and use what it finds there.
             let url = if url.starts_with("http") { url } else { text_in(context, "origin") };
+            let page = if frame.is_main() == 1 {
+                url.clone()
+            } else {
+                // It can be of another site, and in another process.
+                text_in(context, "location.ancestorOrigins.item(location.ancestorOrigins.length - 1)")
+            };
+            if self.hiding.allows(&page) {
+                return;
+            }
             if let Some(script) = self.hiding.script(&url) {
                 let (mut value, mut problem) = (None, None);
                 // As above, it needs a place for both.

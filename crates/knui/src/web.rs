@@ -15,6 +15,7 @@ use knui_wire::{
 use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, TextEdit, Waker};
 
+use crate::ads::{self, Ads};
 use crate::engine::Engine;
 
 /// An engine that stops sooner than this after it started is not started again by itself.
@@ -27,6 +28,8 @@ pub(crate) struct Web {
     downloads: PathBuf,
     /// The rules for ads, which `scripts/adblock.sh` puts there.
     adblock: PathBuf,
+    /// None if they can't be kept.
+    ads: Option<Ads>,
     wake: Waker,
     engine: Option<Running>,
     /// How many engines there were. Each numbers its questions from the start.
@@ -40,6 +43,8 @@ pub(crate) struct Web {
 
 struct Running {
     engine: Engine,
+    /// Whether it found rules for ads.
+    blocks_ads: bool,
     since: Instant,
 }
 
@@ -251,10 +256,13 @@ impl Download {
 
 impl Web {
     pub(crate) fn new(profile: PathBuf, downloads: PathBuf, adblock: PathBuf, wake: Waker) -> Self {
+        let ads = Ads::open(&adblock)
+            .inspect_err(|error| eprintln!("knui: can't keep the sites with ads: {error}"));
         let mut web = Self {
             profile,
             downloads,
             adblock,
+            ads: ads.ok(),
             wake,
             engine: None,
             engines: 0,
@@ -301,6 +309,7 @@ impl Web {
         ) {
             Ok(engine) => Some(Running {
                 engine,
+                blocks_ads: self.adblock.join(knui_wire::BLOCKLIST).is_file(),
                 since: Instant::now(),
             }),
             Err(error) => {
@@ -394,6 +403,25 @@ impl Web {
             state.crashed = false;
         }
         self.tell(Command::Reload(page));
+    }
+
+    /// Whether the site at an address may show ads. None if it can't be chosen.
+    pub(crate) fn allows_ads(&self, address: &str) -> Option<bool> {
+        let running = self.engine.as_ref()?;
+        let ads = self.ads.as_ref().filter(|_| running.blocks_ads)?;
+        Some(ads.allows(&ads::site(address)?))
+    }
+
+    /// Allows the ads of the site that the page shows, or no longer, and loads it again.
+    pub(crate) fn toggle_ads(&mut self, page: PageId) {
+        if let Some(ads) = &mut self.ads
+            && let Some(site) = self.pages.get(&page).and_then(|page| ads::site(&page.url))
+        {
+            if let Err(error) = ads.toggle(site) {
+                eprintln!("knui: can't keep the sites with ads: {error}");
+            }
+            self.reload(page);
+        }
     }
 
     pub(crate) fn stop(&mut self, page: PageId) {

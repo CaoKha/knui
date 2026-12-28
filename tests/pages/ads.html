@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Ads</title>
 <script>window.adsAllowed = true;</script>
 <body><h1>Article</h1>
+<button style="position: fixed; left: 250px; top: 0; width: 200px; height: 60px">Read on</button>
 <p class="sponsored">Buy this</p>
 <iframe src="/ads-still"></iframe>
 <iframe src="http://ads.localhost:PORT/log/ad: frame"></iframe>
@@ -10,6 +11,11 @@ const say = line => fetch("/log/" + encodeURIComponent(line));
 say(`box ${document.querySelector(".sponsored").offsetHeight ? "shows" : "hidden"}, adsAllowed ${window.adsAllowed}`);
 const empty = document.body.appendChild(document.createElement("iframe"));
 say(`empty frame, adsAllowed ${empty.contentWindow.adsAllowed}`);
+document.querySelector("button").onclick = () => {
+  const popup = window.open("http://ads.localhost:PORT/log/ad: popup", "", "width=300,height=200");
+  say(`popup ${popup ? "opened" : "stopped"}`);
+  popup?.close();
+};
 const load = (name, src) => {
   const script = document.createElement("script");
   script.onload = () => say(`${name} loaded`);

@@ -445,6 +445,10 @@ impl State {
         self.web.forward(page(pane));
     }
 
+    pub(crate) fn toggle_ads(&mut self, pane: PaneId, _: &mut Tx) {
+        self.web.toggle_ads(page(pane));
+    }
+
     pub(crate) fn stop(&mut self, pane: PaneId, _: &mut Tx) {
         self.web.stop(page(pane));
     }

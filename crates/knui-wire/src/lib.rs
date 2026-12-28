@@ -14,6 +14,10 @@ pub use shortcut::{Key, Keys, Shortcut};
 
 /// The environment variable that tells the engine and Chromium's processes the folder with the rules for ads.
 pub const ADBLOCK: &str = "KNUI_ADBLOCK";
+/// The file in it with uBlock Origin's own rules. Without it no ads are blocked.
+pub const BLOCKLIST: &str = "ublock.txt";
+/// The file in it with the sites whose ads the user allows, one per line. It is changed in place.
+pub const ALLOWED_SITES: &str = "allowed-sites";
 
 /// A web page. The app picks the number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

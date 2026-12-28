@@ -71,6 +71,14 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
     } else {
         sign(&icons::RELOAD, "Reload", true, State::reload)
     };
+    let ads = s.web.allows_ads(&page.url).map(|allowed| {
+        let (icon, label) = if allowed {
+            (&icons::SHIELD_OFF, "Block ads on this site")
+        } else {
+            (&icons::SHIELD, "Allow ads on this site")
+        };
+        sign(icon, label, true, State::toggle_ads)
+    });
     let bar = row()
         .w_full()
         .h(BAR)
@@ -94,6 +102,7 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
             Some(typed) => address_field(pane, typed),
             None => address_text(pane, &page.url),
         })
+        .children(ads)
         .children(page.download().map(|download| file(pane, download)));
     let asked = page.question().map(|asked| question(pane, asked));
     col().w_full().child(bar).children(asked)

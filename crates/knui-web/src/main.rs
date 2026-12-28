@@ -144,7 +144,7 @@ fn main() -> anyhow::Result<()> {
     // Before anything that waits, so that the engine also notices then that the app is gone.
     thread::spawn(move || read_commands(commands, &reader));
 
-    let requests = Arc::new(Requests::default());
+    let requests = Arc::new(Requests::new());
     let early = Arc::clone(&requests);
     // Chromium needs longer to start than the rules to be read.
     thread::spawn(move || {

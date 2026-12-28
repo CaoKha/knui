@@ -1,5 +1,6 @@
 //! The app: `knui [<folder> or <address>]...`.
 
+mod ads;
 mod boxes;
 mod branches;
 mod changes;

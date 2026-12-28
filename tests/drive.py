@@ -1933,7 +1933,7 @@ def main():
     if SCENARIO == "windows":
         return windows(pointer)
     if SCENARIO == "ads":
-        return ads(site.log)
+        return ads(pointer, site.log)
     if SCENARIO == "closing":
         return closing(site.log)
     if SCENARIO == "browse":
@@ -2085,36 +2085,74 @@ def closing(site):
         gone("kill -9")
 
 
-def ads(site):
-    """The rules for ads decide what a page loads, from the first page after the start."""
+def ads(pointer, site):
+    """The rules for ads decide what a page loads and shows, from the first page after the start, unless its site is allowed to have ads."""
     rules = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "knui/adblock"
     rules.mkdir(parents=True)
     (rules / "ublock.txt").write_text("||cdn.localhost^*replaced.js$script,redirect=noop.js\n")
-    (rules / "easylist.txt").write_text("||ads.localhost^\n127.0.0.1##.sponsored\n127.0.0.1##+js(deny-ads.js)\n")
+    (rules / "easylist.txt").write_text("||ads.localhost^\n||ads.localhost^$popup\n" + "".join(f"{host}##.sponsored\n{host}##+js(deny-ads.js)\n" for host in ("127.0.0.1", "localhost")))
     noop = {"name": "noop.js", "aliases": [], "kind": {"mime": "application/javascript"}, "content": "KCgpPT57fSkoKTs="}
     deny = {"name": "deny-ads.js", "aliases": [], "kind": {"mime": "application/javascript"},
             "content": base64.b64encode(b'function denyAds() { Object.defineProperty(window, "adsAllowed", { value: false }); }').decode()}
     (rules / "resources.json").write_text(json.dumps([noop, deny]))
-    app = open_app(f"{SITE}/ads", "Ads")
-    wait_for("worker", lambda: "worker " in site.read_text(), 10)
-    wait_for("page", lambda: site.read_text().count(" loaded") + site.read_text().count(" failed") >= 6, 5)
-    said = site.read_text()
+
+    def said_after(act):
+        """What the page says when all of it has loaded or failed."""
+        before = len(site.read_text())
+        act()
+        said = lambda: site.read_text()[before:]
+        wait_for("page", lambda: said().count(" loaded") + said().count(" failed") >= 6 and "still-shown" in said(), 15)
+        time.sleep(0.3)
+        return said()
+
+    def blocks(said):
+        return "ad: " not in said and "box hidden, adsAllowed false" in said and "still-sponsored" not in said \
+            and "empty frame, adsAllowed false" in said
+
+    def allows(said):
+        return "ad: script" in said and "ad: worker" in said and "box shows, adsAllowed true" in said and "still-sponsored" in said \
+            and "empty frame, adsAllowed undefined" in said
+
+    said = said_after(lambda: open_app(f"{SITE}/ads", "Ads"))
     check("ads don't load: not a script, frame, fetch or redirect, nor from a sandboxed frame or a worker",
           "ad: " not in said and all(f"{what} failed" in said for what in ("ad", "fetch", "redirect", "worker")))
     check("what is no ad loads, and a harmless file in place of one that the page needs", "harmless loaded" in said and "replaced loaded" in said)
-    check("the first page hides what the rules say, before its own scripts run", "box hidden, adsAllowed false" in said and "empty frame, adsAllowed false" in said)
-    kill(app)
+    check("the first page hides what the rules say, before its own scripts run, and so does a frame without scripts or address", blocks(said))
+
+    def press_shield():
+        left, top = page_corner()
+        click_at(pointer, left + PANEL - 1 - 2 * GAP - 18, top - BAR // 2)
+
+    def popup():
+        """What becomes of a popup that the page opens at a click."""
+        before = len(site.read_text())
+        left, top = page_corner()
+        click_at(pointer, left + 350, top + 30)
+        wait_for("popup", lambda: "popup " in site.read_text()[before:], 5)
+        return site.read_text()[before:]
+
+    # GNOME makes the virtual mouse at the first move, and loses a click that follows too soon.
+    pointer.move(*page_corner())
+    time.sleep(1)
+    check("a click opens no popup with an ad", "popup stopped" in popup())
+    screenshot("blocked")
+    check("the shield allows the ads of the site", allows(said_after(press_shield)) and "popup opened" in popup())
+    screenshot("allowed")
+    kill(children[-1])
     gone("kill -9")
-    app = open_app(f"{SITE}/ads-still", "Still")
-    time.sleep(0.5)
-    check("a page without scripts hides it too", "still-shown" in site.read_text() and "still-sponsored" not in site.read_text())
-    kill(app)
+    check("it still does after a restart", allows(said_after(lambda: open_app(f"{SITE}/ads", "Ads"))))
+    check("and blocks them again", blocks(said_after(press_shield)))
+    press_shield()
+    kill(children[-1])
     gone("kill -9")
+    check("another site has none", blocks(said_after(lambda: open_app(f"http://localhost:{PORT}/ads", "Ads"))))
+    kill(children[-1])
+    gone("kill -9")
+
     shutil.rmtree(rules)
-    app = open_app(f"{SITE}/ads", "Ads")
-    wait_for("worker", lambda: "worker loaded" in site.read_text(), 10)
-    check("without rules everything loads, and the app says so", "ad: script" in site.read_text() and "blocks no ads" in app.log.read_text())
-    app.kill()
+    said = said_after(lambda: open_app(f"{SITE}/ads", "Ads"))
+    check("without rules everything loads, and the app says so", allows(said) and "blocks no ads" in children[-1].log.read_text())
+    children[-1].kill()
     gone("kill -9")
 
 
