@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gets what the web engine blocks ads with: the filter lists of uBlock Origin, with EasyList, and uBlock Origin's page
-# scripts. Run it again to update the lists. knui reads them when its web engine starts.
+# scripts. Run it again to update the lists. Knui reads them when its web engine starts.
 #   scripts/adblock.sh [folder]
 set -euo pipefail
 
@@ -30,4 +30,4 @@ done
 # It runs code of uBlock Origin, so it gets no more than this folder.
 node --permission --allow-fs-read="$here/adblock.mjs" --allow-fs-read="$part" --allow-fs-write="$part" "$here/adblock.mjs" "$part"
 mv "$part"/{resources.json,ublock.txt,easylist.txt} "$folder/"
-echo "Ready in $folder: $(cat "$folder"/*.txt | wc -l) rules. They count from the next start of knui."
+echo "Ready in $folder: $(cat "$folder"/*.txt | wc -l) rules. They count from the next start of Knui."

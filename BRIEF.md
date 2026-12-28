@@ -1,4 +1,4 @@
-# knui brief
+# Knui brief
 
 ## Goal
 

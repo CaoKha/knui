@@ -214,7 +214,7 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         .center_y()
         .window_drag()
         .child(toggle())
-        .child(text("knui").font(NAME).color(look.text));
+        .child(text("Knui").font(NAME).color(look.text));
     let add = button(&icons::FOLDER_PLUS, "Open a folder as a space", |_, tx| {
         shell::pick_folder(tx)
     });

@@ -204,7 +204,7 @@ fn lock(profile: &str) -> anyhow::Result<File> {
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(10))
             }
-            Err(TryLockError::WouldBlock) => bail!("another knui is using {profile}"),
+            Err(TryLockError::WouldBlock) => bail!("another Knui is using {profile}"),
             Err(TryLockError::Error(error)) => {
                 return Err(error).context("could not lock the profile");
             }

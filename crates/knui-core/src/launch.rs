@@ -70,7 +70,7 @@ fn service(program: &Path) -> String {
     // Only the server is in it: each program has a scope. `KillMode` is for one that isn't there yet.
     format!(
         "[Unit]
-Description=Runs the terminals of knui
+Description=Runs the terminals of Knui
 StartLimitIntervalSec=0
 
 [Service]

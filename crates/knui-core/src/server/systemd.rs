@@ -109,7 +109,7 @@ impl Systemd {
             .args(["--user", "--scope", "--quiet", "--collect"])
             .arg("--expand-environment=no")
             .args(["--no-ask-password", &format!("--unit={}", scope(name))])
-            .arg("--description=A terminal of knui")
+            .arg("--description=A terminal of Knui")
             // For when the computer turns off. A shell only goes for this one.
             .args(["-p", "SendSIGHUP=yes", "-p", "TimeoutStopSec=2"])
             // When the computer turns off, the server ends first. Else it tells the app that programs ended,

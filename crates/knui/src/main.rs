@@ -101,7 +101,7 @@ fn main() -> anyhow::Result<()> {
     let asked: Vec<Ask> = env::args().skip(1).map(ask).collect::<Result<_, _>>()?;
     ensure!(
         env::var_os("DISPLAY").is_some(),
-        "knui needs an X11 display, such as XWayland"
+        "Knui needs an X11 display, such as XWayland"
     );
     let session = SESSION
         .iter()
@@ -128,7 +128,7 @@ fn main() -> anyhow::Result<()> {
     let lock = File::create(folders.data().join("app.lock"))?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => bail!("knui is open already"),
+        Err(TryLockError::WouldBlock) => bail!("Knui is open already"),
         Err(TryLockError::Error(error)) => return Err(error).context("can't lock the data folder"),
     }
 
@@ -137,7 +137,7 @@ fn main() -> anyhow::Result<()> {
     let spec = AppSpec {
         poll: Some(shell::poll),
         families: ("Inter", look::MONO),
-        ..AppSpec::without_init("knui", (1280.0, 820.0), view::view)
+        ..AppSpec::without_init("Knui", (1280.0, 820.0), view::view)
     };
     let app = App::new(spec)
         .titlebar(Titlebar::new(view::TOP).own_frame(true))

@@ -712,7 +712,7 @@ impl State {
     }
 
     fn title(&self) -> &str {
-        self.chosen().map_or("knui", |pane| self.pane_title(pane))
+        self.chosen().map_or("Knui", |pane| self.pane_title(pane))
     }
 
     pub(crate) fn terminal(&self, pane: PaneId) -> Option<&Terminal> {

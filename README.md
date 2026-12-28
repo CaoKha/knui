@@ -1,4 +1,4 @@
-# knui
+# Knui
 
 A desktop app for running coding agents beside live web pages. See [BRIEF.md](BRIEF.md), and [DESIGN.md](DESIGN.md) for how it looks and its keys.
 
@@ -19,7 +19,7 @@ sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmo
 tests/run.sh sandbox
 ```
 
-Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList. It needs Node 22.13 or later. Run it again to update them, and start knui again. The shield beside the address allows the ads of a site, for one that doesn't work without them:
+Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList. It needs Node 22.13 or later. Run it again to update them, and start Knui again. The shield beside the address allows the ads of a site, for one that doesn't work without them:
 
 ```sh
 scripts/adblock.sh

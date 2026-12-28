@@ -1970,7 +1970,7 @@ def main():
             app = start("app", str(APP), page[0])
             wait_for("engine", engine_runs)
             wait_for("engine to give up", lambda: "the web engine quit" in app.log.read_text(), 5)
-            check("with its profile in use it says so and keeps its window", "another knui is using" in app.log.read_text() and app.poll() is None)
+            check("with its profile in use it says so and keeps its window", "another Knui is using" in app.log.read_text() and app.poll() is None)
     elif SCENARIO == "reopen":
         for _ in range(10):
             kill(app)

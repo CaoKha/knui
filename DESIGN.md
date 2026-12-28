@@ -1,4 +1,4 @@
-# knui design
+# Knui design
 
 One dark window, laid out as the Herdr T4 layout of herdr-app. The work fills it: everything around the panes stays quiet, and only an agent that needs you stands out.
 
