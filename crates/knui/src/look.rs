@@ -90,3 +90,25 @@ pub(crate) fn of_name(name: &str) -> Color {
     let at = letters.fold(0, |at, letter| (at * 31 + letter as usize) % COLOURS.len());
     Color::srgb(COLOURS[at])
 }
+
+/// The colour of a part of code, by the name that Zed gives such parts. None for what is as other text.
+pub(crate) fn of_code(name: &str) -> Option<Color> {
+    let kind = name.split_once('.').map_or(name, |(kind, _)| kind);
+    Some(Color::srgb(match (name, kind) {
+        ("string.escape" | "string.regex" | "string.special" | "string.special.symbol", _) => {
+            0xf5bde6
+        }
+        ("keyword.operator", _) | (_, "operator") => 0x91d7e3,
+        ("variable.parameter", _) => 0xee99a0,
+        ("variable.special", _) | ("diff.minus", _) => 0xed8796,
+        ("diff.plus", _) | (_, "string") | ("text.literal", _) => 0xa6da95,
+        (_, "keyword" | "preproc" | "title") => 0xc6a0f6,
+        (_, "number" | "boolean" | "constant") => 0xf5a97f,
+        (_, "function" | "tag" | "link_text" | "link_uri") => 0x8aadf4,
+        (_, "type" | "constructor" | "attribute" | "namespace" | "selector") => 0xeed49f,
+        (_, "property") => 0xb7bdf8,
+        (_, "enum" | "variant" | "label") => 0x8bd5ca,
+        (_, "comment" | "punctuation") => 0x939ab7,
+        _ => return None,
+    }))
+}

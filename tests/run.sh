@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs one test of the built app on an invisible GNOME display.
-#   tests/run.sh scroll|scaled|pages|login|exit|reopen|sandbox|terminals|spaces|tabs|panel|browse|windows|agent|soak <seconds>|all [seconds]
+#   tests/run.sh scroll|scaled|pages|login|exit|reopen|sandbox|terminals|spaces|tabs|panel|changes|browse|windows|agent|soak <seconds>|all [seconds]
 # The kernel caps everything it starts at 5 GB with no swap, so it can't freeze the machine, and
 # stopping the scope ends exactly those processes.
 set -euo pipefail

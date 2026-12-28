@@ -309,7 +309,7 @@ impl State {
             }
             let pages = panel.views().iter().filter_map(|view| match view {
                 View::Page(page) => Some(page.id),
-                View::Pulls | View::Issues => None,
+                View::Changes | View::Pulls | View::Issues => None,
             });
             beside(way, pages.collect())
         };
@@ -355,6 +355,7 @@ impl State {
                 }
             }
             New::Page => self.open_page(tx),
+            New::Changes => self.change(tx, |layout| layout.show(ViewId::Changes)),
             New::Pulls => self.change(tx, |layout| layout.show(ViewId::Pulls)),
             New::Issues => self.change(tx, |layout| layout.show(ViewId::Issues)),
         }
@@ -365,7 +366,7 @@ impl State {
         let views = self.shown_space().map(|space| space.panel().views());
         let open = views.into_iter().flatten().find_map(|view| match view {
             View::Page(page) if page.url == url => Some(page.id),
-            View::Page(_) | View::Pulls | View::Issues => None,
+            View::Page(_) | View::Changes | View::Pulls | View::Issues => None,
         });
         self.change(tx, |layout| match open {
             Some(page) => layout.focus(page),
@@ -792,6 +793,7 @@ impl State {
     /// Returns whether the panel has to be drawn again.
     fn update_panel(&mut self, tx: &mut Tx) -> bool {
         const LISTS: WakeKey = WakeKey::new(3);
+        const CHANGES: WakeKey = WakeKey::new(4);
         // Nobody looks at a window in the background.
         let shows = self.active && self.shows_list();
         let root = self.panel.root();
@@ -800,7 +802,12 @@ impl State {
         if let Some(left) = left {
             tx.wake_after_key(LISTS, left);
         }
-        changed
+        let shows = self.active && matches!(self.shown_view(), Some(View::Changes));
+        let (new, left) = self.panel.update_changes(shows);
+        if let Some(left) = left {
+            tx.wake_after_key(CHANGES, left);
+        }
+        changed | new
     }
 }
 

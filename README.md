@@ -6,7 +6,7 @@ A desktop app for running coding agents beside live web pages. See [BRIEF.md](BR
 scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
 . scripts/env.sh && scripts/gently.sh cargo build --release
 target/release/knui ~/some/project https://example.com   # opens both, beside what was open before
-tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, exit, reopen, sandbox, terminals, spaces, tabs, panel, browse, soak <seconds>
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, exit, reopen, sandbox, terminals, spaces, tabs, panel, changes, browse, soak <seconds>
 tests/run.sh agent                                  # a real Claude Code session, with your login
 tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own
@@ -19,7 +19,7 @@ sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmo
 tests/run.sh sandbox
 ```
 
-Pages save files in your downloads folder. The panel reads pull requests and issues with [`gh`](https://cli.github.com) and its login, from the host that `gh` uses by default. Their pages open in the app's own browser, so for private repositories sign in to GitHub there once.
+Pages save files in your downloads folder. The panel reads changes with `git`, and pull requests and issues with [`gh`](https://cli.github.com) and its login, from the host that `gh` uses by default. Their pages open in the app's own browser, so for private repositories sign in to GitHub there once.
 
 ## Not there yet
 

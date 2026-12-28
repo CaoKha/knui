@@ -2,10 +2,13 @@
 
 mod boxes;
 mod branches;
+mod changes;
 mod engine;
+mod git;
 mod github;
 mod icons;
 mod keyboard;
+mod lines;
 mod look;
 mod menu;
 mod page;
@@ -58,6 +61,9 @@ fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.panel.changes.key(event, tx) {
+        return true;
+    }
     let shortcut = shortcut(event);
     if let Some(shortcut) = shortcut
         && (shortcut.repeats() || !tx.key_repeat())
@@ -67,7 +73,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     shortcut.is_some()
 }
 
-fn on_ime(s: &mut State, event: &Ime, _: &mut Tx) -> bool {
+fn on_ime(s: &mut State, event: &Ime, tx: &mut Tx) -> bool {
+    // As any key does: the next Ctrl+C is for the terminal.
+    if matches!(event, Ime::Preedit(text, ..) | Ime::Commit(text) if !text.is_empty()) {
+        tx.clear_text_selection();
+    }
     s.terminals.compose(event)
 }
 

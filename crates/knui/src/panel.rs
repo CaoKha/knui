@@ -8,6 +8,7 @@ use knui_core::{Page, PaneId, Panel as Saved, View, ViewId};
 use rune::{Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, Waker, col, el, icon, row, text};
 
 use crate::branches;
+use crate::changes::{self, Changes};
 use crate::github::{
     self, Answer, Checks, GitHub, Issue, Lists, Problem, Pull, PullState, Question,
 };
@@ -43,6 +44,7 @@ pub(crate) struct Panel {
     read: Vec<Read>,
     /// The user wants the lists again.
     again: bool,
+    pub(crate) changes: Changes,
 }
 
 /// Where the user works.
@@ -68,6 +70,7 @@ impl Panel {
         Self {
             width: WIDTH,
             in_sight: false,
+            changes: Changes::new(wake.clone()),
             wake,
             github: None,
             asked: false,
@@ -168,6 +171,19 @@ impl Panel {
         (true, None)
     }
 
+    /// Keeps the changes up to date while they are `in_sight`, as [`Panel::update`] does the lists.
+    pub(crate) fn update_changes(&mut self, in_sight: bool) -> (bool, Option<Duration>) {
+        if in_sight && (self.root().is_none() || !self.changes.is_in_sight()) {
+            self.find_root();
+        }
+        let place = self.place.as_ref();
+        let root = place.and_then(|place| place.root.as_deref());
+        let (changed, left) = self.changes.update(root, in_sight);
+        // The folder can become a repository at any time.
+        let left = left.or_else(|| (in_sight && root.is_none()).then_some(changes::PAUSE));
+        (changed, left)
+    }
+
     fn keep(&mut self, Answer { question, lists }: Answer) {
         let mut read = self.read.iter();
         let before = read.position(|read| read.question.root == question.root);
@@ -219,6 +235,7 @@ pub(crate) fn panel(s: &State, cx: &Cx<State>, saved: &Saved, room: f32) -> [El;
         Some(View::Page(saved)) => page(s, saved),
         Some(View::Pulls) => list(&s.panel, "panel-pulls", pulls),
         Some(View::Issues) => list(&s.panel, "panel-issues", |lists, _| issues(lists)),
+        Some(View::Changes) => self::changes(&s.panel),
         None => offers(),
     };
     let panel = col()
@@ -284,6 +301,15 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
             title: s.pane_title(page.id),
             after: None,
         },
+        View::Changes => {
+            let count = s.panel.root().and_then(|root| s.panel.changes.count(root));
+            Label {
+                key: tab_key(id),
+                sign: icon(&icons::CHANGES, 12.0).color(LOOK.muted),
+                title: "Changes",
+                after: count.map(tab_count),
+            }
+        }
         View::Pulls => list(&icons::PULL, "Pulls", |lists| lists.all_pulls),
         View::Issues => list(&icons::ISSUE, "Issues", |lists| lists.all_issues),
     };
@@ -291,7 +317,9 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
         shown,
         move |s, tx| match id {
             ViewId::Page(page) => s.go(page, tx),
-            ViewId::Pulls | ViewId::Issues => s.change(tx, |layout| layout.show(id)),
+            ViewId::Changes | ViewId::Pulls | ViewId::Issues => {
+                s.change(tx, |layout| layout.show(id))
+            }
         },
         move |s, tx| s.change(tx, |layout| layout.close_view(id)),
     )
@@ -304,6 +332,7 @@ fn tab_count(count: usize) -> El {
 pub(crate) fn tab_key(id: ViewId) -> String {
     match id {
         ViewId::Page(page) => format!("view-{}", page.0),
+        ViewId::Changes => "view-changes".to_owned(),
         ViewId::Pulls => "view-pulls".to_owned(),
         ViewId::Issues => "view-issues".to_owned(),
     }
@@ -354,6 +383,16 @@ fn offers() -> El {
         .gap(4.0)
         .child(row().w(OFFER).px(12.0).child(title))
         .children(Menu::Panel.picks().into_iter().map(offer))
+}
+
+/// What changed, or why that isn't known.
+fn changes(panel: &Panel) -> El {
+    let why = match (&panel.place, panel.root()) {
+        (_, Some(root)) => return changes::list(&panel.changes, root),
+        (None, None) => "Open a folder to see what changed in it.",
+        (Some(_), None) => NO_REPOSITORY,
+    };
+    col().px(8.0).child(note(why.to_owned()))
 }
 
 /// The lines of a list, or why there are none.
@@ -423,7 +462,7 @@ fn issues(lists: &Lists) -> Vec<El> {
     lines
 }
 
-fn heading(name: String, count: Option<usize>) -> El {
+pub(crate) fn heading(name: String, count: Option<usize>) -> El {
     let said = |said: String| text(said).font(HEADING).color(LOOK.dim);
     row()
         .w_full()
@@ -435,7 +474,7 @@ fn heading(name: String, count: Option<usize>) -> El {
         .children(count.map(|count| said(count.to_string())))
 }
 
-fn note(said: String) -> El {
+pub(crate) fn note(said: String) -> El {
     text(said)
         .font(SMALL)
         .color(LOOK.dim)

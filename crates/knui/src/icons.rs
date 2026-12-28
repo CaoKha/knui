@@ -14,6 +14,7 @@ icons! {
     ACTIVITY "activity"
     BACK "back"
     CARGO "cargo"
+    CHANGES "changes"
     CHECK "check"
     CHEVRON_DOWN "chevron-down"
     CHEVRON_RIGHT "chevron-right"

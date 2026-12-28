@@ -58,6 +58,7 @@ pub struct Tab {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum View {
     Page(Page),
+    Changes,
     Pulls,
     Issues,
 }
@@ -66,6 +67,7 @@ pub enum View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewId {
     Page(PaneId),
+    Changes,
     Pulls,
     Issues,
 }
@@ -392,6 +394,7 @@ impl View {
     pub fn id(&self) -> ViewId {
         match self {
             Self::Page(page) => ViewId::Page(page.id),
+            Self::Changes => ViewId::Changes,
             Self::Pulls => ViewId::Pulls,
             Self::Issues => ViewId::Issues,
         }
@@ -415,7 +418,7 @@ impl Panel {
     pub fn shown_page(&self) -> Option<&Page> {
         match self.shown()? {
             View::Page(page) => Some(page),
-            View::Pulls | View::Issues => None,
+            View::Changes | View::Pulls | View::Issues => None,
         }
     }
 
@@ -522,7 +525,7 @@ impl Layout {
         let views = self.spaces.iter().flat_map(|space| &space.panel.views);
         views.filter_map(|view| match view {
             View::Page(page) => Some(page),
-            View::Pulls | View::Issues => None,
+            View::Changes | View::Pulls | View::Issues => None,
         })
     }
 
@@ -606,6 +609,7 @@ impl Layout {
     pub fn show(&mut self, id: ViewId) {
         let view = match id {
             ViewId::Page(page) => return self.focus(page),
+            ViewId::Changes => View::Changes,
             ViewId::Pulls => View::Pulls,
             ViewId::Issues => View::Issues,
         };
