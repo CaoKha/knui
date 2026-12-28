@@ -9,6 +9,7 @@ use knui_core::repository;
 use rune::Waker;
 
 use crate::git::{self, Problem};
+use crate::removal::{Removal, Removed};
 
 /// How many seconds git may take, as it can fetch large files.
 const PATIENCE: &str = "600";
@@ -29,9 +30,20 @@ pub(crate) struct Ticket(pub(crate) u32);
 
 pub(crate) enum Question {
     /// `branch` as the user typed it. A new one starts from what `beside` has.
-    New { beside: PathBuf, branch: String },
+    New {
+        beside: PathBuf,
+        branch: String,
+    },
     /// Which others there are.
-    Others { beside: PathBuf },
+    Others {
+        beside: PathBuf,
+    },
+    /// What would be lost with the one that has this folder. The space with these `shells` closes first.
+    Loss {
+        folder: PathBuf,
+        shells: Vec<u32>,
+    },
+    Remove(Removal),
 }
 
 pub(crate) struct Answer {
@@ -42,6 +54,8 @@ pub(crate) struct Answer {
 pub(crate) enum Found {
     New(Result<New, Problem>),
     Others(Result<Vec<Worktree>, Problem>),
+    Loss(Result<Removal, Problem>),
+    Removed(Removed),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,6 +63,8 @@ pub(crate) struct Worktree {
     pub(crate) folder: String,
     /// None if a commit is checked out without one.
     pub(crate) branch: Option<String>,
+    /// Why the user told git to keep it.
+    pub(crate) locked: Option<String>,
 }
 
 /// A worktree that git made.
@@ -82,8 +98,7 @@ impl Worktrees {
     }
 
     pub(crate) fn ask(&mut self, question: Question) -> Ticket {
-        self.last.0 += 1;
-        let ticket = self.last;
+        let ticket = self.ticket();
         let (to, wake) = (self.to.clone(), self.wake.clone());
         thread::spawn(move || {
             let found = question.answer();
@@ -92,6 +107,12 @@ impl Worktrees {
             }
         });
         ticket
+    }
+
+    /// One that no other question has.
+    pub(crate) fn ticket(&mut self) -> Ticket {
+        self.last.0 += 1;
+        self.last
     }
 
     pub(crate) fn answer(&self) -> Option<Answer> {
@@ -107,6 +128,8 @@ impl Question {
                 Found::New(add(&beside, &branch, &home.join(FOLDER)))
             }
             Self::Others { beside } => Found::Others(others(&beside)),
+            Self::Loss { folder, shells } => Found::Loss(Removal::look(&folder, &shells)),
+            Self::Remove(removal) => Found::Removed(removal.remove()),
         }
     }
 }
@@ -199,7 +222,7 @@ impl<'a> Start<'a> {
 fn others(beside: &Path) -> Result<Vec<Worktree>, Problem> {
     let real = |folder: &Path| folder.canonicalize().ok();
     let here = repository(beside).and_then(|(root, _)| real(root));
-    let mut all = parse(&run(beside, &["worktree", "list", "--porcelain", "-z"])?);
+    let mut all = list(beside)?;
     // git also names folders that are gone, and its own ones.
     all.retain(|worktree| {
         let folder = Path::new(&worktree.folder);
@@ -208,18 +231,32 @@ fn others(beside: &Path) -> Result<Vec<Worktree>, Problem> {
     Ok(all)
 }
 
+/// All that git knows of the repository.
+pub(crate) fn list(folder: &Path) -> Result<Vec<Worktree>, Problem> {
+    Ok(parse(&run(
+        folder,
+        &["worktree", "list", "--porcelain", "-z"],
+    )?))
+}
+
 /// Reads `git worktree list --porcelain -z`.
 fn parse(said: &str) -> Vec<Worktree> {
     let entries = said.split("\0\0").filter_map(|entry| {
         let mut lines = entry.split('\0');
         let folder = lines.next()?.strip_prefix("worktree ")?.to_owned();
-        let mut branch = None;
+        let (mut branch, mut locked) = (None, None);
         for line in lines {
             if let Some(name) = line.strip_prefix("branch refs/heads/") {
                 branch = Some(name.to_owned());
+            } else if let Some(why) = line.strip_prefix("locked") {
+                locked = Some(why.trim_start().to_owned());
             }
         }
-        Some(Worktree { folder, branch })
+        Some(Worktree {
+            folder,
+            branch,
+            locked,
+        })
     });
     entries.collect()
 }
@@ -233,8 +270,12 @@ fn project(common: &Path) -> &Path {
     named.file_name().map_or(named, Path::new)
 }
 
-fn run(folder: &Path, args: &[&str]) -> Result<String, Problem> {
-    let mut git = git::command(PATIENCE);
+pub(crate) fn run(folder: &Path, args: &[&str]) -> Result<String, Problem> {
+    run_for(PATIENCE, folder, args)
+}
+
+pub(crate) fn run_for(patience: &str, folder: &Path, args: &[&str]) -> Result<String, Problem> {
+    let mut git = git::command(patience);
     git.args(args)
         .current_dir(folder)
         .env("GIT_TERMINAL_PROMPT", "0");
@@ -253,16 +294,16 @@ fn without_hints(said: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{fs, process};
 
     use super::*;
 
     /// A folder with a repository in it, in which one commit is made.
-    struct Place(PathBuf);
+    pub(crate) struct Place(PathBuf);
 
     impl Place {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let place = env::temp_dir().join(format!("knui-worktree-{name}-{}", process::id()));
             fs::create_dir_all(place.join("app/src")).unwrap();
             let place = Self(place.canonicalize().unwrap());
@@ -278,15 +319,15 @@ mod tests {
             place
         }
 
-        fn main(&self) -> PathBuf {
+        pub(crate) fn main(&self) -> PathBuf {
             self.0.join("app")
         }
 
-        fn git(&self, args: &[&str]) -> String {
+        pub(crate) fn git(&self, args: &[&str]) -> String {
             run(&self.main(), args).unwrap()
         }
 
-        fn add(&self, branch: &str) -> Result<String, String> {
+        pub(crate) fn add(&self, branch: &str) -> Result<String, String> {
             let added = add(&self.main().join("src"), branch, &self.0.join("trees"));
             let added = added.map_err(|problem| problem.to_string())?;
             assert_eq!(added.but, None);
@@ -381,6 +422,7 @@ mod tests {
         let worktree = |folder: String, branch: Option<&str>| Worktree {
             folder,
             branch: branch.map(str::to_owned),
+            locked: None,
         };
         let from_main = others(&place.main().join("src")).unwrap();
         let from_a = others(Path::new(&a)).unwrap();

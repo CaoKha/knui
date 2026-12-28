@@ -23,6 +23,7 @@ use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
+use crate::removal::{self, Removal};
 use crate::sidebar::{self, Sidebar};
 use crate::terminal::Terminals;
 use crate::under::{Asks, Shows};
@@ -43,6 +44,8 @@ pub(crate) struct State {
     pub(crate) panel: Panel,
     pub(crate) menus: Menus,
     pub(crate) worktrees: Worktrees,
+    /// What to remove once these panes are closed.
+    pub(crate) removals: Vec<(Vec<PaneId>, Removal)>,
     notices: Notices,
     /// A menu that opens once no mouse button is down, as a page keeps the mouse until then.
     next_menu: Option<PageMenu>,
@@ -137,6 +140,7 @@ impl State {
             panel: Panel::new(wake.clone()),
             menus: Menus::new(wake.clone()),
             worktrees: Worktrees::new(wake.clone()),
+            removals: Vec::new(),
             notices: Notices::new(),
             next_menu: None,
             web: Web::new(profile, downloads, adblock, wake),
@@ -524,6 +528,15 @@ impl State {
         tx.request_poll();
     }
 
+    /// Opens a folder that had a space until now. Returns its pane.
+    pub(crate) fn reopen(&mut self, folder: &Path, tx: &mut Tx) -> Option<PaneId> {
+        let ask = Ask::Folder(folder.to_str()?.to_owned());
+        let layout = self.core.workspace_mut()?.change();
+        let pane = find(layout, &ask).unwrap_or_else(|| open(layout, ask));
+        self.go(pane, tx);
+        Some(pane)
+    }
+
     pub(crate) fn toggle_panel(&mut self, tx: &mut Tx) {
         self.change(tx, Layout::toggle_panel);
     }
@@ -635,8 +648,14 @@ impl State {
         self.close_menu();
         let space = self.layout().and_then(|layout| layout.space_of(pane));
         let repository = space.and_then(|space| repository(space.folder()));
-        let deeds = repository.map(|_| [Deed::NewWorktree, Deed::OpenWorktree]);
-        let deeds = deeds.into_iter().flatten().chain([Deed::Close]).collect();
+        let mut deeds = Vec::new();
+        if let Some((_, git)) = repository {
+            deeds.extend([Deed::NewWorktree, Deed::OpenWorktree]);
+            if removal::is_linked(&git) {
+                deeds.push(Deed::RemoveWorktree);
+            }
+        }
+        deeds.push(Deed::Close);
         self.menus.open_space(pane, deeds, at, tx.scale());
     }
 
@@ -886,7 +905,7 @@ impl State {
 }
 
 /// A folder, from the home folder if it is in there.
-fn shorten(folder: &Path) -> String {
+pub(crate) fn shorten(folder: &Path) -> String {
     let home = env::home_dir();
     match home
         .as_deref()
@@ -1001,6 +1020,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         None => {}
     }
     changed |= s.hear_git(tx);
+    s.remove_closed(tx);
     let mut changes = mem::take(&mut s.changes);
     if s.web.update(&mut changes) {
         tx.request_poll();

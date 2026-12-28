@@ -1475,8 +1475,8 @@ def notices(pointer):
     gone("kill -9")
 
 
-def worktrees(pointer):
-    """What a right click on a space offers."""
+def in_repository(pointer):
+    """Opens a space of a folder and one of a repository, for what a right click on a space offers."""
     first, second = new_folder("first"), new_folder("second")
     git = lambda *words: subprocess.run(["git", "-C", second, *words], check=True, capture_output=True, text=True).stdout
     git("init", "-q", "-b", "main")
@@ -1495,42 +1495,51 @@ def worktrees(pointer):
     names = lambda: [space["name"] for space in layout()["spaces"]]
     left, top, _, _ = window()
 
-    def deed(space, name, *offered):
-        """Picks what a right click on a space offers."""
+    def deed(space, name):
+        """Picks what a right click on a space offers. That one of a worktree is a file."""
+        git = pathlib.Path(layout()["spaces"][space]["folder"]) / ".git"
+        offered = (["New worktree", "Open worktree"] if git.exists() else []) + (["Remove worktree"] if git.is_file() else []) + ["Close space"]
         x, y = left + 60, top + TOP + 32 + 4 + 33 * space + 16
         click_at(pointer, x, y, 0x111)
         time.sleep(0.5)
-        screenshot(f"menu-{len(offered)}")
+        # Each takes seconds.
+        if not (OUT / f"{SCENARIO}-{STAMP}-menu-{len(offered)}.png").exists():
+            screenshot(f"menu-{len(offered)}")
         click_at(pointer, x + 60, y + 5 + 28 * offered.index(name) + 14)
+        time.sleep(0.5)
 
     def open_other(space, number):
         """Opens a worktree from the list under a space."""
-        deed(space, "Open worktree", *in_repository)
-        time.sleep(0.5)
-        screenshot(f"others-{space}")
+        deed(space, "Open worktree")
         click_at(pointer, left + 60, top + TOP + 32 + 4 + 33 * (space + 1) + 8 + 28 * number + 14)
         time.sleep(1.5)
         return names(), layout()["shown"]
 
-    in_repository = "New worktree", "Open worktree", "Close space"
-    deed(1, "Open worktree", *in_repository)
+    return app, git, trees, names, deed, open_other
+
+
+def worktrees(pointer):
+    """Worktrees that open from the menu of a space, and what goes wrong with that."""
+    app, git, trees, names, deed, open_other = in_repository(pointer)
+    first, second = (K / ".local/r/h" / name for name in ("first", "second"))
+    left, top, _, _ = window()
+    deed(1, "Open worktree")
     time.sleep(0.5)
     screenshot("none")
-    deed(1, "New worktree", *in_repository)
+    deed(1, "New worktree")
     pointer.type("no good")
     screenshot("typed")
     pointer.key(ENTER)
     time.sleep(1.5)
     screenshot("failed")
     check(f"git says why there is no worktree: {names()}", names() == ["first", "second"] and not trees.exists())
-    screenshot("said")
-    deed(1, "New worktree", *in_repository)
+    deed(1, "New worktree")
     pointer.key(ESCAPE)
     pointer.type("echo hello > keys")
     pointer.key(ENTER)
     wait_for("keys back in the terminal", lambda: (first / "keys").exists(), 5)
     check("Escape gives the keys back to the terminal", True)
-    deed(1, "New worktree", *in_repository)
+    deed(1, "New worktree")
     pointer.type("fix/login")
     pointer.key(ENTER)
     wait_for("space of the worktree", lambda: len(programs()) == 3, 10)
@@ -1545,10 +1554,10 @@ def worktrees(pointer):
     hook = second / ".git/hooks/post-checkout"
     hook.write_text("#!/bin/sh\nsleep 6\necho no install >&2\nexit 1\n")
     hook.chmod(0o755)
-    deed(1, "New worktree", *in_repository)
+    deed(1, "New worktree")
     pointer.type("slow")
     pointer.key(ENTER)
-    deed(1, "New worktree", *in_repository)
+    deed(1, "New worktree")
     pointer.type("typed ")
     wait_for("space of the slow worktree", lambda: len(programs()) == 4, 10)
     time.sleep(1)
@@ -1559,7 +1568,7 @@ def worktrees(pointer):
     check(f"a hook that fails doesn't hide its worktree: {names()}", names() == ["first", "second", "fix-login"] and (trees / "slow/.git").exists())
     screenshot("hook")
     click_at(pointer, left + 256 - 8 - 8 - 20, top + TOP + 32 + 4 + 33 * 2 + 8 + 15 + 8 + 12)
-    deed(1, "New worktree", *in_repository)
+    deed(1, "New worktree")
     pointer.key(CTRL, SHIFT, ord("t"))
     wait_for("new terminal", lambda: len(programs()) == 4, 5)
     time.sleep(1)
@@ -1567,7 +1576,7 @@ def worktrees(pointer):
     pointer.key(ENTER)
     wait_for("keys in the new terminal", lambda: len(programs()) == 3, 5)
     check("a shortcut takes the field for a branch away", True)
-    deed(2, "Close space", *in_repository)
+    deed(2, "Close space")
     wait_for("closed space", lambda: len(programs()) == 2, 5)
     check(f"the menu of a space closes it: {names()}", names() == ["first", "second"])
     three = ["first", "second", "fix-login"]
@@ -1579,10 +1588,60 @@ def worktrees(pointer):
     pointer.type("sleep 100")
     pointer.key(ENTER)
     time.sleep(1)
-    deed(0, "Close space", "Close space")
+    deed(0, "Close space")
     time.sleep(0.5)
     screenshot("asks")
     check(f"but asks first if a program runs: {names()}", names() == three and len(programs()) == 3)
+    app.kill()
+    gone("kill -9")
+
+
+def removal(pointer):
+    """A worktree from the first to the last day, by mouse and keyboard only."""
+    app, git, trees, names, deed, open_other = in_repository(pointer)
+    left, top, _, _ = window()
+    tree, two = trees / "fix-login", ["first", "second"]
+
+    def answer(lines, right):
+        """Presses a button under a question with this many lines about the last space."""
+        click_at(pointer, left + 256 - 8 - 8 - right, top + TOP + 32 + 4 + 33 * len(names()) + 8 + 15 * lines + 8 + 12)
+        time.sleep(1)
+
+    deed(1, "New worktree")
+    pointer.type("fix/login")
+    pointer.key(ENTER)
+    wait_for("space of the worktree", lambda: len(programs()) == 3, 10)
+    time.sleep(1)
+    deed(2, "Close space")
+    wait_for("closed space", lambda: len(programs()) == 2, 5)
+    check(f"closing its space keeps a worktree: {names()}", names() == two and tree.exists())
+    check(f"and it opens again: {open_other(1, 0)}", names() == [*two, "fix-login"])
+    pointer.type("echo .env > .gitignore; echo secret > .env; sleep 100")
+    pointer.key(ENTER)
+    time.sleep(1)
+    deed(2, "Remove worktree")
+    time.sleep(1)
+    screenshot("asks")
+    before = programs()
+    answer(7, 94)
+    # The other button is gone too.
+    answer(7, 31)
+    check(f"Cancel keeps a worktree with its program: {names()}", programs() == before and len(names()) == 3 and (tree / ".env").exists())
+    deed(2, "Remove worktree")
+    time.sleep(1)
+    (tree / "late").write_text("nobody has heard of this")
+    answer(7, 31)
+    wait_for("question again, with a new shell", lambda: len(programs()) == 3 and programs() != before, 10)
+    time.sleep(1)
+    screenshot("again")
+    check(f"nothing goes that the question had not: {names()}", (tree / "late").exists() and (tree / ".env").exists())
+    answer(6, 31)
+    wait_for("removed worktree", lambda: not tree.exists(), 10)
+    time.sleep(1)
+    screenshot("removed")
+    left_over = git("worktree", "list", "--porcelain").count("worktree "), git("branch", "--list", "fix/login").strip()
+    check(f"Remove deletes the folder and closes the space, and the branch stays: {names()}, {left_over}",
+          names() == two and len(programs()) == 2 and left_over == (1, "fix/login"))
     app.kill()
     gone("kill -9")
 
@@ -2090,7 +2149,8 @@ def scale_display(bus):
 def main():
     threading.Thread(target=guard, daemon=True).start()
     start("pipewire", "pipewire")
-    start("wireplumber", "wireplumber")
+    # Without this profile it takes the sound card away from the user's programs.
+    start("wireplumber", "wireplumber", "--profile", "policy")
     subprocess.run(["gsettings", "set", "org.gnome.mutter", "experimental-features", "['scale-monitor-framebuffer', 'xwayland-native-scaling']"], check=True)
     start("shell", "gnome-shell", "--headless", "--unsafe-mode", "--wayland-display=knui-0", "--virtual-monitor", "3840x2160@60")
     os.environ["WAYLAND_DISPLAY"] = "knui-0"
@@ -2120,6 +2180,8 @@ def main():
         return spaces(pointer)
     if SCENARIO == "worktrees":
         return worktrees(pointer)
+    if SCENARIO == "removal":
+        return removal(pointer)
     if SCENARIO == "notices":
         return notices(pointer)
     if SCENARIO == "agent":

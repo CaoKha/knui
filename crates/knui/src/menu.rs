@@ -48,6 +48,7 @@ pub(crate) enum Pick {
 pub(crate) enum Deed {
     NewWorktree,
     OpenWorktree,
+    RemoveWorktree,
     Close,
 }
 
@@ -56,6 +57,7 @@ impl Deed {
         match self {
             Self::NewWorktree => "New worktree",
             Self::OpenWorktree => "Open worktree",
+            Self::RemoveWorktree => "Remove worktree",
             Self::Close => "Close space",
         }
     }

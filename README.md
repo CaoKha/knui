@@ -6,7 +6,7 @@ A desktop app for running coding agents beside live web pages. See [BRIEF.md](BR
 scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
 . scripts/env.sh && scripts/gently.sh cargo build --release
 target/release/knui ~/some/project https://example.com   # opens both, beside what was open before
-tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, worktrees, panel, changes, browse, soak <seconds>
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, worktrees, removal, panel, changes, browse, soak <seconds>
 tests/run.sh agent                                  # a real Claude Code session, with your login
 tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own
@@ -40,7 +40,7 @@ install -Dm 644 packaging/knui.svg ~/.local/share/icons/hicolor/scalable/apps/kn
 sed "s|^Exec=.*|Exec=$PWD/target/release/knui|" packaging/knui.desktop > ~/.local/share/applications/knui.desktop
 ```
 
-A right click on a space makes a git worktree in `~/.knui/worktrees/<repository>/<branch>`. A new branch starts from the commit that the space is on.
+A right click on a space makes a git worktree in `~/.knui/worktrees/<repository>/<branch>`. A new branch starts from the commit that the space is on. The same menu opens the other worktrees of the repository, and removes one after it has named what would be lost.
 
 When the computer was off, each shell opens where it was. Agents don't start again by themselves: pick their last conversation there, such as with `/resume` in Claude Code.
 

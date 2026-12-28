@@ -17,6 +17,7 @@ mod page;
 mod panel;
 mod programs;
 mod reader;
+mod removal;
 mod shell;
 mod sidebar;
 mod terminal;
