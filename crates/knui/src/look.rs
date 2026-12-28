@@ -46,6 +46,7 @@ pub(crate) struct Look {
     pub(crate) blocked: Color,
     pub(crate) error: Color,
     pub(crate) done: Color,
+    pub(crate) merged: Color,
     pub(crate) claude: Color,
 }
 
@@ -63,6 +64,7 @@ pub(crate) static LOOK: LazyLock<Look> = LazyLock::new(|| Look {
     blocked: Color::srgb(0xeed49f),
     error: Color::srgb(0xed8796),
     done: Color::srgb(0xa6da95),
+    merged: Color::srgb(0xc6a0f6),
     claude: Color::srgb(0xd97757),
 });
 

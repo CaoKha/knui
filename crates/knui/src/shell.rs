@@ -8,7 +8,7 @@ use std::time::Duration;
 use std::{env, mem};
 
 use knui_core::{
-    Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View,
+    Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View, ViewId,
 };
 use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
 use rune::{
@@ -124,7 +124,7 @@ impl State {
         Self {
             core: Core::start(server, session, Terminals::palette(), wake.clone()),
             terminals: Terminals::new(wake.clone()),
-            panel: Panel::default(),
+            panel: Panel::new(wake.clone()),
             menus: Menus::new(wake.clone()),
             next_menu: None,
             web: Web::new(profile, downloads, wake),
@@ -154,6 +154,15 @@ impl State {
     pub(crate) fn has_panel(&self) -> bool {
         self.shown_space()
             .is_some_and(|space| space.panel().is_open())
+    }
+
+    fn shown_view(&self) -> Option<&View> {
+        self.shown_space()?.panel().shown()
+    }
+
+    /// Whether the panel shows pull requests or issues.
+    fn shows_list(&self) -> bool {
+        matches!(self.shown_view(), Some(View::Pulls | View::Issues))
     }
 
     /// Changes the layout, and makes the window follow.
@@ -292,13 +301,16 @@ impl State {
             let page = panel.shown_page().map(|page| page.id);
             beside(way, panes.chain(page).collect())
         };
-        // Those of the panel while its page has the keyboard.
+        // Those of the panel while its page has the keyboard. Its lists take no keys.
         let tabs = |way| {
             if space.focused() == tab.focused() {
                 let tabs = space.tabs().iter().map(|tab| tab.focused());
                 return beside(way, tabs.collect());
             }
-            let pages = panel.views().iter().map(|View::Page(page)| page.id);
+            let pages = panel.views().iter().filter_map(|view| match view {
+                View::Page(page) => Some(page.id),
+                View::Pulls | View::Issues => None,
+            });
             beside(way, pages.collect())
         };
         let spaces = |way: Way| {
@@ -343,7 +355,24 @@ impl State {
                 }
             }
             New::Page => self.open_page(tx),
+            New::Pulls => self.change(tx, |layout| layout.show(ViewId::Pulls)),
+            New::Issues => self.change(tx, |layout| layout.show(ViewId::Issues)),
         }
+    }
+
+    /// Shows a page of the shown space, or opens it there.
+    pub(crate) fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        let views = self.shown_space().map(|space| space.panel().views());
+        let open = views.into_iter().flatten().find_map(|view| match view {
+            View::Page(page) if page.url == url => Some(page.id),
+            View::Page(_) | View::Pulls | View::Issues => None,
+        });
+        self.change(tx, |layout| match open {
+            Some(page) => layout.focus(page),
+            None => {
+                layout.open_page(url.to_owned());
+            }
+        });
     }
 
     fn open_page(&mut self, tx: &mut Tx) {
@@ -730,6 +759,8 @@ impl State {
             return false;
         };
         let folders = workspace.layout().spaces().iter().map(Space::folder);
+        let worked = self.panel.root().filter(|_| self.shows_list());
+        let folders = folders.chain(worked);
         let read = self.sidebar.branches.update(happened, folders);
         if let Err(pause) = read {
             tx.wake_after_key(BRANCHES, pause);
@@ -741,6 +772,35 @@ impl State {
         let (left, passed) = self.sidebar.times();
         tx.wake_after_key(TIMES, left);
         passed || read == Ok(true)
+    }
+
+    /// Tells the panel where the user works. Returns whether that changed.
+    fn follow_user(&mut self) -> bool {
+        let Some(workspace) = self.core.workspace() else {
+            return false;
+        };
+        let layout = workspace.layout();
+        let Some(space) = layout.shown_space() else {
+            return self.panel.leave();
+        };
+        let terminal = workspace.terminal(space.shown_tab().focused());
+        let runs = terminal.and_then(|terminal| terminal.known.foreground.as_ref());
+        let folder = runs.map(|runs| &*runs.folder);
+        self.panel.follow(space.folder(), folder)
+    }
+
+    /// Returns whether the panel has to be drawn again.
+    fn update_panel(&mut self, tx: &mut Tx) -> bool {
+        const LISTS: WakeKey = WakeKey::new(3);
+        // Nobody looks at a window in the background.
+        let shows = self.active && self.shows_list();
+        let root = self.panel.root();
+        let branch = root.and_then(|root| self.sidebar.branches.of(root));
+        let (changed, left) = self.panel.update(branch, shows);
+        if let Some(left) = left {
+            tx.wake_after_key(LISTS, left);
+        }
+        changed
     }
 }
 
@@ -857,6 +917,7 @@ fn picked<T>(answer: Result<Option<T>, FileDialogError>) -> Option<T> {
 pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut changed = s.core.update();
     s.open_asked(tx);
+    changed |= s.follow_user();
     match s.menus.update(tx) {
         Some(Choice::New(new)) => s.pick(new, tx),
         Some(Choice::OfPage(question, chosen)) => s.web.answer_menu(question, chosen),
@@ -875,6 +936,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= s.sync(tx);
     // Last, as also what a terminal draws can tell of another branch.
     changed |= s.update_sidebar(changed, tx);
+    changed |= s.update_panel(tx);
     s.claim_keys(tx);
     if s.web.send(|| s.keyboard.waits_for_press()) {
         tx.wake_after(WINDOW_CHECK);

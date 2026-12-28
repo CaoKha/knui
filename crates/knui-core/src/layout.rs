@@ -54,16 +54,20 @@ pub struct Tab {
     focused: PaneId,
 }
 
-/// What a tab of a panel shows.
+/// What a tab of a panel shows. Its lists are there once at most.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum View {
     Page(Page),
+    Pulls,
+    Issues,
 }
 
-/// Names a view.
+/// Names a view: a list is that of the shown space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewId {
     Page(PaneId),
+    Pulls,
+    Issues,
 }
 
 /// What is beside the tabs of a space.
@@ -388,6 +392,8 @@ impl View {
     pub fn id(&self) -> ViewId {
         match self {
             Self::Page(page) => ViewId::Page(page.id),
+            Self::Pulls => ViewId::Pulls,
+            Self::Issues => ViewId::Issues,
         }
     }
 }
@@ -407,7 +413,10 @@ impl Panel {
     }
 
     pub fn shown_page(&self) -> Option<&Page> {
-        self.shown().map(|View::Page(page)| page)
+        match self.shown()? {
+            View::Page(page) => Some(page),
+            View::Pulls | View::Issues => None,
+        }
     }
 
     fn position(&self, id: ViewId) -> Option<usize> {
@@ -416,7 +425,7 @@ impl Panel {
 
     /// Adds a view after another one, or else after the shown one, and shows it.
     fn open(&mut self, after: Option<usize>, view: View) {
-        self.focused = true;
+        self.focused = matches!(view, View::Page(_));
         self.shown = (after.unwrap_or(self.shown) + 1).min(self.views.len());
         self.views.insert(self.shown, view);
         self.open = true;
@@ -428,7 +437,7 @@ impl Panel {
         self.shown = shown_after_removal(self.shown, at, self.views.len());
         self.open &= !self.views.is_empty();
         // Else the next page to show here would take the keyboard from a terminal.
-        self.focused &= self.open;
+        self.focused &= matches!(self.views.get(self.shown), Some(View::Page(_)));
     }
 }
 
@@ -511,7 +520,10 @@ impl Layout {
 
     pub fn pages(&self) -> impl Iterator<Item = &Page> {
         let views = self.spaces.iter().flat_map(|space| &space.panel.views);
-        views.map(|View::Page(page)| page)
+        views.filter_map(|view| match view {
+            View::Page(page) => Some(page),
+            View::Pulls | View::Issues => None,
+        })
     }
 
     /// The command and the folder of each terminal.
@@ -590,6 +602,35 @@ impl Layout {
         Some(id)
     }
 
+    /// Shows a view of a panel. Opens a list that is not there.
+    pub fn show(&mut self, id: ViewId) {
+        let view = match id {
+            ViewId::Page(page) => return self.focus(page),
+            ViewId::Pulls => View::Pulls,
+            ViewId::Issues => View::Issues,
+        };
+        let Some(space) = self.spaces.get_mut(self.shown) else {
+            return;
+        };
+        let panel = &mut space.panel;
+        match panel.position(id) {
+            Some(at) => (panel.shown, panel.open, panel.focused) = (at, true, false),
+            None => panel.open(None, view),
+        }
+    }
+
+    pub fn close_view(&mut self, id: ViewId) {
+        if let ViewId::Page(page) = id {
+            return self.close(page);
+        }
+        let Some(space) = self.spaces.get_mut(self.shown) else {
+            return;
+        };
+        if let Some(at) = space.panel.position(id) {
+            space.panel.remove(at);
+        }
+    }
+
     /// Opens or closes the panel of the shown space. The keyboard goes to the terminals.
     pub fn toggle_panel(&mut self) {
         if let Some(space) = self.spaces.get_mut(self.shown) {
@@ -633,8 +674,9 @@ impl Layout {
             .iter_mut()
             .flat_map(|space| &mut space.panel.views);
         for view in views {
-            let View::Page(page) = view;
-            if page.id == id {
+            if let View::Page(page) = view
+                && page.id == id
+            {
                 page.url = url;
                 return;
             }
@@ -806,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_has_the_keyboard_until_the_panel_closes() {
+    fn a_page_has_the_keyboard_until_the_panel_shows_something_else() {
         let mut layout = Layout::default();
         let terminal = layout.open_space("a".into(), "/".into(), shell());
         let focused = |layout: &Layout| layout.spaces()[0].focused();
@@ -816,9 +858,11 @@ mod tests {
         };
         let first = layout.open_page("a:".into()).unwrap();
         assert_eq!(focused(&layout), first);
+        layout.show(ViewId::Issues);
+        assert_eq!(focused(&layout), terminal);
         let link = layout.open_page_beside(first, "b:".into()).unwrap();
         let [first_view, link_view] = [first, link].map(ViewId::Page);
-        assert_eq!(views(&layout), [first_view, link_view]);
+        assert_eq!(views(&layout), [first_view, link_view, ViewId::Issues]);
         assert_eq!(focused(&layout), link);
 
         layout.toggle_panel();
@@ -830,9 +874,13 @@ mod tests {
         assert_eq!(reopened(&layout), layout);
 
         layout.close(link);
-        assert_eq!(views(&layout), [first_view]);
-        assert_eq!(focused(&layout), first);
+        assert_eq!(views(&layout), [first_view, ViewId::Issues]);
+        assert_eq!(focused(&layout), terminal);
+        layout.close_view(ViewId::Issues);
+        assert_eq!(focused(&layout), terminal, "it was there before");
+        layout.show(ViewId::Issues);
         layout.close(first);
+        layout.close_view(ViewId::Issues);
         assert!(!layout.spaces()[0].panel().is_open(), "nothing is left");
         assert!(layout.closing().is_empty(), "a page has no program to end");
         assert_eq!(reopened(&layout), layout);

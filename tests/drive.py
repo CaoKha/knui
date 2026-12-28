@@ -250,6 +250,13 @@ def plus(left, right):
     return left + max(x for x, pixel in enumerate(pixels) if pixel != pixels[-1]) - 4, top + TOP // 2
 
 
+def pick(pointer, button, number, aside=60):
+    """Picks a line from the menu of a +, which is at its right or ends below it."""
+    x, y = button
+    click_at(pointer, x, y)
+    click_at(pointer, x + aside, y + 12 + 4 + 5 + 28 * number + 14)
+
+
 def pane_corner():
     """Where the pane of a tab starts on screen: below the app's top, right of its sidebar."""
     left, top, _, _ = window()
@@ -911,6 +918,207 @@ def drag(pointer, x, y, far, down=0):
     time.sleep(0.5)
 
 
+def panel(pointer, site):
+    """The panel at the right, its menu and that of the tabs. Its pull requests and issues come from a program in gh's place: they follow the branch, and open as pages."""
+    folder, programs_folder = new_folder("repository"), new_folder("programs")
+    subprocess.run(["git", "init", "-q", "-b", "fix/tabs", folder], check=True)
+    log, gh, settings = folder / "asked", programs_folder / "gh", K / ".local/r/h/.bash_profile"
+    gh.write_text(f"""#!/bin/sh
+for word; do case $word in branch=*) echo "$PWD $word" >> {log};; esac; done
+[ -e {folder}/broken ] && echo "no network" >&2 && exit 1
+cat {K}/tests/github.json
+""")
+    (programs_folder / "pi").write_text(f"#!/bin/sh\npwd > {folder}/started\nexec sleep 100\n")
+    for program in ("gh", "pi"):
+        (programs_folder / program).chmod(0o755)
+    # As with mise and others: only a shell knows where the programs are.
+    # What it leaves running must not hold up the panel.
+    settings.write_text(f"echo hello; sleep 60 & export PATH={programs_folder}:/usr/bin:/bin\n")
+    asked = lambda: log.read_text().splitlines() if log.exists() else []
+    app = terminal(pointer, folder)
+    left, top, width, height = window()
+    begin = left + panel_side()
+    views = lambda: [view if isinstance(view, str) else "Page" for view in layout()["spaces"][0]["panel"]["views"]]
+    in_panel = lambda: plus(begin + 4, left + width - GAP - BUTTONS - 60)
+    # Beside the button of the panel.
+    in_tabs = left + width - GAP - BUTTONS - 24 - 4 - 12, top + TOP // 2
+    # GNOME makes the virtual mouse at the first move, and loses a press that follows too soon.
+    pointer.move(begin - 100, top + 300)
+    time.sleep(1)
+
+    click_at(pointer, *in_tabs)
+    lit = []
+    for number in range(2):
+        x, y = in_tabs[0] - 90, in_tabs[1] + 12 + 4 + 5 + 28 * number + 14
+        pointer.move(x, y)
+        time.sleep(0.5)
+        # Between the names and the keys, in each line.
+        lines = [picture(x, in_tabs[1] + 12 + 4 + 5 + 28 * line + 14, 1, 1).get_pixels()[:3] for line in range(2)]
+        lit.append(sum(lines[number]) > sum(lines[1 - number]))
+    check(f"the line under the pointer is highlighted: {lit}", all(lit))
+    screenshot("menu")
+    pointer.key(ESCAPE)
+    time.sleep(0.5)
+    here = says(pointer, folder, "echo here").strip()
+    check(f"Escape closes a menu, and the terminal has the keys again: {here}", here == "here" and len(programs()) == 1)
+    pick(pointer, in_tabs, 0, -60)
+    wait_for("second terminal", lambda: len(programs()) == 2, 5)
+    click_at(pointer, *in_tabs)
+    for key in (0xFF54, 0xFF54, ENTER):
+        pointer.key(key)
+    wait_for("agent", (folder / "started").exists, 5)
+    check("the + of the tabs opens a terminal, or an agent in the folder of the space",
+          (folder / "started").read_text().strip() == str(folder) and len(layout()["spaces"][0]["tabs"]) == 3)
+    time.sleep(1)
+    screenshot("agent")
+    for _ in range(2):
+        pointer.key(CTRL, SHIFT, ord("w"))
+        time.sleep(0.5)
+    wait_for("one terminal", lambda: len(programs()) == 1, 5)
+    titled("bash")
+
+    pointer.key(CTRL, SHIFT, ord("g"))
+    time.sleep(1.5)
+    screenshot("offers")
+    check("GitHub is not asked while no list shows", not asked())
+    click_at(pointer, begin + PANEL // 2, top + TOP + (height - TOP) // 2 + 9)
+    wait_for("question", lambda: asked() == [f"{folder} branch=fix/tabs"], 8)
+    time.sleep(1)
+
+    def side():
+        """Where the panel's line is: it is lighter than what is around it."""
+        start = left + SIDEBAR + GAP + 100
+        row = picture(start, top + TOP - 4, width - SIDEBAR - GAP - 100, 1)
+        pixels = [tuple(row.get_pixels()[x * row.get_n_channels():][:3]) for x in range(row.get_width())]
+        return next((x for x, pixel in enumerate(pixels) if pixel == (0x36, 0x3A, 0x4F)), 0) + start
+    screenshot("pulls")
+    check("an empty panel offers a list, which asks once, for the branch of the folder", len(asked()) == 1)
+    row = top + TOP + 32 + 22
+    first_tab = begin + GAP + 50, top + TOP // 2
+    for _ in range(2):
+        click_at(pointer, begin + 150, row)
+        titled("pull-12")
+        click_at(pointer, *first_tab)
+        titled("bash")
+    click_at(pointer, begin + 150, row + 45)
+    titled("pull-7")
+    pointer.key(CTRL, SHIFT, ord("w"))
+    titled("pull-12")
+    check(f"a pull request opens as a page, and only once: {views()}", views() == ["Pulls", "Page"])
+
+    # The page is a window above the app's, which the menu has to cover.
+    time.sleep(1)
+    click_at(pointer, *in_panel())
+    screenshot("over")
+    pointer.key(ESCAPE)
+    time.sleep(0.5)
+    pointer.key(CTRL, SHIFT, ord("l"))
+    time.sleep(0.5)
+    pointer.type(f"{SITE}/page/typed")
+    pointer.key(ENTER)
+    titled("typed")
+    x, y = in_panel()
+    for how, end in {"Escape": lambda: pointer.key(ESCAPE), "a second press on the +": lambda: click_at(pointer, x, y),
+                     "a press elsewhere": lambda: click_at(pointer, x + 150, y + 400)}.items():
+        before = len(site.read_text().splitlines())
+        click_at(pointer, x, y)
+        pointer.type("m")
+        time.sleep(0.3)
+        lost = len(site.read_text().splitlines()) == before
+        end()
+        time.sleep(0.5)
+        pointer.type("k")
+        time.sleep(0.5)
+        heard = [line for line in site.read_text().splitlines()[before:] if line.startswith("typed typed ")]
+        check(f"a menu takes the keys, and after {how} the page has them again: {heard}", lost and len(heard) == 1 and heard[0].endswith("k"))
+    click_at(pointer, x, y)
+    pointer.key(CTRL, SHIFT, ord("b"))
+    wait_for("new page", lambda: len(views()) == 3, 5)
+    pointer.key(ESCAPE)
+    time.sleep(0.5)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    titled("typed")
+    check("the keys that a menu shows work in it", views() == ["Pulls", "Page"])
+    pick(pointer, in_panel(), 2)
+    wait_for("issues", lambda: views() == ["Pulls", "Page", "Issues"], 5)
+    titled("bash")
+    screenshot("issues")
+    check("the + of the panel opens issues, also over a page", True)
+    click_at(pointer, begin + 150, row)
+    titled("issue-3")
+    check("an issue opens as a page", views() == ["Pulls", "Page", "Issues", "Page"])
+
+    click_at(pointer, *first_tab)
+    titled("bash")
+    subprocess.run(["git", "-C", folder, "symbolic-ref", "HEAD", "refs/heads/other"], check=True)
+    pointer.type("true")
+    pointer.key(ENTER)
+    wait_for("question for the other branch", lambda: asked()[-1].endswith("branch=other"), 6)
+    time.sleep(3)
+    check(f"another branch is asked for once: {len(asked())}", len(asked()) == 2)
+    (folder / "broken").touch()
+    before = len(asked())
+    click_at(pointer, left + width - GAP - 24 - 4 - 12 - BUTTONS, top + TOP // 2)
+    screenshot("broken")
+    check(f"a press reads the lists again: {len(asked()) - before}", len(asked()) == before + 1)
+
+    drag(pointer, begin - 4, top + 400, -100)
+    line = side()
+    check(f"dragging its side over a terminal makes it wider: {begin - line}", abs(begin - line - 100) <= 2)
+    drag(pointer, begin - 104, top + 400, 100)
+    pick(pointer, in_panel(), 0)
+    time.sleep(0.5)
+    pointer.type(f"{SITE}/page/new")
+    pointer.key(ENTER)
+    titled("new")
+    check("the + of the panel opens a page, and takes its address", True)
+    time.sleep(1)
+    # The page has the keyboard, and takes it back as soon as it may, which would end the drag.
+    drag(pointer, begin - 4, top + 400, 100)
+    line = side()
+    screenshot("narrower")
+    check(f"dragging its side over a page makes it narrower: {line - begin}", abs(line - begin - 100) <= 2)
+    drag(pointer, begin + 96, top + 400, 400)
+    line = side()
+    screenshot("narrowest")
+    pick(pointer, plus(line + 4, left + width - GAP - BUTTONS - 28), 1)
+    titled("bash")
+    toggle = left + width - GAP - BUTTONS - 12, top + TOP // 2
+    click_at(pointer, *toggle)
+    check(f"in a panel of {left + width - line} the buttons keep their place", layout()["spaces"][0]["panel"]["open"] is False)
+    click_at(pointer, *toggle)
+    drag(pointer, line - 4, top + 400, -700)
+    line = side()
+    screenshot("widest")
+    check(f"{WORK} stay for the panes: {line - left - SIDEBAR}", abs(line - left - SIDEBAR - WORK) <= 2)
+    drag(pointer, line - 4, top + 400, begin - line)
+
+    click_at(pointer, *first_tab)
+    titled("bash")
+    before = len(asked())
+    pointer.type("cd /")
+    pointer.key(ENTER)
+    time.sleep(3)
+    screenshot("nowhere")
+    check("a folder outside of a repository is not asked for", len(asked()) == before)
+    pointer.key(CTRL, SHIFT, ord("g"))
+    time.sleep(0.5)
+    screenshot("closed")
+    subprocess.run(["git", "-C", folder, "symbolic-ref", "HEAD", "refs/heads/third"], check=True)
+    pointer.type(f"cd {folder}")
+    pointer.key(ENTER)
+    time.sleep(3)
+    check("GitHub is not asked once the panel is closed", len(asked()) == before)
+    kept = layout()
+    app.kill()
+    gone("kill -9")
+    app = start("app", str(APP))
+    titled("bash", 20)
+    check("the panel's tabs outlive the app", layout() == kept)
+    app.kill()
+    gone("kill -9")
+
+
 def spaces(pointer):
     """Spaces, tabs and splits: they and their programs outlive the app, and agents show what they do."""
     say = "while read state; do printf '\\033]7501;state=%s\\007' $state; done"
@@ -1429,6 +1637,8 @@ def main():
         return terminals(pointer)
     if SCENARIO == "tabs":
         return tabs(pointer)
+    if SCENARIO == "panel":
+        return panel(pointer, site.log)
     if SCENARIO == "spaces":
         return spaces(pointer)
     if SCENARIO == "agent":

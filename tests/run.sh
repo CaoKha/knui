@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs one test of the built app on an invisible GNOME display.
-#   tests/run.sh scroll|scaled|pages|login|exit|reopen|sandbox|terminals|spaces|tabs|browse|windows|agent|soak <seconds>|all [seconds]
+#   tests/run.sh scroll|scaled|pages|login|exit|reopen|sandbox|terminals|spaces|tabs|panel|browse|windows|agent|soak <seconds>|all [seconds]
 # The kernel caps everything it starts at 5 GB with no swap, so it can't freeze the machine, and
 # stopping the scope ends exactly those processes.
 set -euo pipefail
@@ -11,7 +11,7 @@ unit=knui-test-$$
 trap 'systemctl --user stop "$unit.scope" 2>/dev/null || true' EXIT
 run=$K/.local/r
 # Empty each time: Chromium offers what earlier runs typed, over the page, and the app opens the
-# earlier panes.
+# earlier panes. The shell's settings are of the panel's test.
 rm -rf "$run/d/knui" "$run/s/knui" "$run/h/.bash_profile"
 mkdir -p "$run"/{h,rt,c,s,d,f} && chmod 700 "$run/rt"
 systemd-run --user --scope --quiet --unit="$unit" -p MemoryMax=5G -p MemorySwapMax=0 -p TasksMax=2000 \

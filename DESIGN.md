@@ -13,10 +13,15 @@ One dark window, laid out as the Herdr T4 layout of herdr-app. The work fills it
 - **Panes** are cards with corners of 8, split to the right or down, with 8 around and between them. Dragging a gap moves it. No pane gets less than a tenth of its split.
 - A terminal has a **head**, 28 high: icon, name and folder. Under the pointer it has buttons to split and close it.
 - With more than one pane, the head of those without the keyboard is dimmed.
-- **Panel**, 540 wide at first, at the right, with a line beside it. A button at the end of the tabs shows it, and moves into its head then. Dragging the gap before it makes it 360 wide or more, and leaves 360 to the panes. Each space has a panel of its own, and keeps what is open in it. Its tabs look like those of the panes, and the **+** after them offers a web page. An empty panel offers the same in its middle. Closing its last tab closes it. A space goes with its last terminal, and its panel with it.
+- **Panel**, 540 wide at first, at the right, with a line beside it. A button at the end of the tabs shows it, and moves into its head then. Dragging the gap before it makes it 360 wide or more, and leaves 360 to the panes. Each space has a panel of its own, and keeps what is open in it. Its tabs look like those of the panes, and the **+** after them offers a web page, pull requests and issues. An empty panel offers the same in its middle. Closing its last tab closes it. A space goes with its last terminal, and its panel with it.
 - A **page** is a card in the panel with a **bar**, 36 high: back, forward, reload and address, then the file it saves last, if any.
 - What a page **asks** (a permission, a dialog) is a line under its bar, one question at a time. It names the site first. Permissions leave the keyboard with the page, so nobody agrees by accident. A server's password goes into Chromium's own dialog, so the app never sees it.
 - A window that a page opens, to sign in for example, is a real **window** in the middle of the page, with its site in the title. A link that asks for a page of its own gets a tab after it.
+- The panel's **lists** are of the repository that the terminal used last in the shown tab is in, or else of the space's folder.
+- **Pulls** and **Issues** come from GitHub. A button at the end of the head reads them again:
+  - **Pulls**: those from this branch, also the merged and closed ones, then the others that are open.
+  - **Issues**: those assigned to you, then the others that are open.
+  - A line has an icon for its state, its title, and under that its number and branches or author. A mark at the end says how the checks went. A click opens the page on GitHub in the panel, or goes to its tab: reading, reviewing and merging happen there.
 
 ## Colours
 
@@ -30,6 +35,14 @@ Catppuccin Macchiato, in `look.rs`. The window is `chrome`, a pane `surface`, a 
 | working | blue dashed ring | 3 |
 | idle | grey ring | 4 |
 
+| On GitHub | Mark |
+| --- | --- |
+| open, checks passed | green |
+| draft | grey |
+| merged | purple |
+| closed, checks failed | red |
+| checks are running | yellow dashed ring |
+
 ## Type
 
 Inter: names at 14, everything beside them at 12, and what a page or the app says at 13. Terminals use JetBrainsMono Nerd Font at 12, or the system's monospaced font without it. A cell is whole pixels wide and high, and lines and blocks (U+2500 to U+259F) are drawn, not taken from the font, so they meet.
@@ -41,6 +54,7 @@ Icons are 12 to 16, of one colour. `icons/LICENSES.md` says where they come from
 - **No spaces:** what a space is, in one line, and a button that opens a folder.
 - **Loading:** the pane stays as it was, or empty. No spinner: a terminal opens in 20 ms.
 - **Ended or crashed:** what happened, in one line, and one button that starts it again.
+- **No lists:** why, in one line: no repository, no `gh`, or what `gh` says. Lists of before stay under it. GitHub is asked again every minute, when the branch changes, and by the button, but only while a list shows and the window is in front.
 - **knui-server can't be reached:** one line over the panes. The panes stay, and it is tried again by itself.
 
 ## Keys

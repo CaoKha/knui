@@ -36,6 +36,8 @@ pub(crate) enum Pick {
     Terminal,
     Agent(&'static Agent),
     Page,
+    Pulls,
+    Issues,
 }
 
 impl Menu {
@@ -53,7 +55,7 @@ impl Menu {
                 let agents = programs::agents().map(Pick::Agent);
                 [Pick::Terminal].into_iter().chain(agents).collect()
             }
-            Self::Panel => vec![Pick::Page],
+            Self::Panel => vec![Pick::Page, Pick::Pulls, Pick::Issues],
         }
     }
 }
@@ -64,6 +66,8 @@ impl Pick {
             Self::Terminal => "Terminal",
             Self::Agent(agent) => agent.name,
             Self::Page => "Web page",
+            Self::Pulls => "Pull requests",
+            Self::Issues => "Issues",
         }
     }
 
@@ -72,6 +76,8 @@ impl Pick {
             Self::Terminal => (&icons::TERMINAL, None),
             Self::Agent(agent) => icons::of_program(agent.program),
             Self::Page => (&icons::GLOBE, None),
+            Self::Pulls => (&icons::PULL, None),
+            Self::Issues => (&icons::ISSUE, None),
         }
     }
 
@@ -80,7 +86,7 @@ impl Pick {
         match self {
             Self::Terminal => Some((Shortcut::NewTerminal, "Ctrl+Shift+T")),
             Self::Page => Some((Shortcut::NewPage, "Ctrl+Shift+B")),
-            Self::Agent(_) => None,
+            Self::Agent(_) | Self::Pulls | Self::Issues => None,
         }
     }
 }

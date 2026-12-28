@@ -3,6 +3,7 @@
 mod boxes;
 mod branches;
 mod engine;
+mod github;
 mod icons;
 mod keyboard;
 mod look;
@@ -10,6 +11,7 @@ mod menu;
 mod page;
 mod panel;
 mod programs;
+mod reader;
 mod shell;
 mod sidebar;
 mod terminal;

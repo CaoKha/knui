@@ -1,0 +1,201 @@
+{
+ "data": {
+  "viewer": {
+   "login": "me"
+  },
+  "mine": {
+   "issueCount": 2,
+   "nodes": [
+    {
+     "number": 3,
+     "title": "Say which branch a space is on",
+     "url": "http://127.0.0.1:18473/page/issue-3",
+     "author": {
+      "login": "someone"
+     }
+    },
+    {
+     "number": 1,
+     "title": "Write it down",
+     "url": "http://127.0.0.1:18473/page/issue-1",
+     "author": {
+      "login": "me"
+     }
+    }
+   ]
+  },
+  "repository": {
+   "nameWithOwner": "acme/app",
+   "defaultBranchRef": {
+    "name": "main"
+   },
+   "branch": {
+    "totalCount": 3,
+    "nodes": [
+     {
+      "number": 12,
+      "title": "Close a tab with the mouse, and say so in the help",
+      "url": "http://127.0.0.1:18473/page/pull-12",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefName": "fix/tabs",
+      "baseRefName": "main",
+      "author": {
+       "login": "me"
+      },
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": {
+           "state": "FAILURE"
+          }
+         }
+        }
+       ]
+      }
+     },
+     {
+      "number": 11,
+      "title": "A fork's own",
+      "url": "http://127.0.0.1:18473/page/pull-11",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": true,
+      "headRefName": "fix/tabs",
+      "baseRefName": "main",
+      "author": {
+       "login": "someone"
+      },
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": null
+         }
+        }
+       ]
+      }
+     },
+     {
+      "number": 7,
+      "title": "The first try",
+      "url": "http://127.0.0.1:18473/page/pull-7",
+      "state": "MERGED",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefName": "fix/tabs",
+      "baseRefName": "main",
+      "author": {
+       "login": "me"
+      },
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": {
+           "state": "SUCCESS"
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "pulls": {
+    "totalCount": 3,
+    "nodes": [
+     {
+      "number": 15,
+      "title": "Draw faster",
+      "url": "http://127.0.0.1:18473/page/pull-15",
+      "state": "OPEN",
+      "isDraft": true,
+      "isCrossRepository": false,
+      "headRefName": "speed",
+      "baseRefName": "main",
+      "author": {
+       "login": "me"
+      },
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": null
+         }
+        }
+       ]
+      }
+     },
+     {
+      "number": 12,
+      "title": "Close a tab with the mouse, and say so in the help",
+      "url": "http://127.0.0.1:18473/page/pull-12",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefName": "fix/tabs",
+      "baseRefName": "main",
+      "author": {
+       "login": "me"
+      },
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": {
+           "state": "FAILURE"
+          }
+         }
+        }
+       ]
+      }
+     },
+     {
+      "number": 14,
+      "title": "Keep the panel's width",
+      "url": "http://127.0.0.1:18473/page/pull-14",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefName": "panel",
+      "baseRefName": "main",
+      "author": null,
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": {
+           "state": "PENDING"
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "issues": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "number": 9,
+      "title": "The window is blank after sleep",
+      "url": "http://127.0.0.1:18473/page/issue-9",
+      "author": null
+     },
+     {
+      "number": 3,
+      "title": "Say which branch a space is on",
+      "url": "http://127.0.0.1:18473/page/issue-3",
+      "author": {
+       "login": "someone"
+      }
+     }
+    ]
+   }
+  }
+ }
+}
