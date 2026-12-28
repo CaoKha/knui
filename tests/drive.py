@@ -777,11 +777,17 @@ def mark_colour(pixel):
     return "blue" if blue - red > 50 else "yellow" if min(red, green) - blue > 25 else "green" if green - red > 40 else "red" if red - green > 50 else None
 
 
+def agents_top():
+    """Where the list of the agents begins in the window. Under it is the gear."""
+    *_, height = window()
+    return TOP + 32 + (height - TOP - 64 - 40) // 2 + 32
+
+
 def marks():
     """The marks of the agents in the sidebar, from top to bottom, by colour. An idle one has none of these."""
     left, top, _, height = window()
-    begin = TOP + 32 + (height - TOP - 64) // 2 + 32
-    image = picture(left + SIDEBAR - 34, top + begin, 20, height - begin)
+    begin = agents_top()
+    image = picture(left + SIDEBAR - 34, top + begin, 20, height - 40 - begin)
     data, stride, size = image.get_pixels(), image.get_rowstride(), image.get_n_channels()
     seen, last = [], -9
     for y in range(image.get_height()):
@@ -854,7 +860,7 @@ def tabs(pointer):
     pointer.move(left + 700, top + 400)
     time.sleep(0.5)
     screenshot("tabs")
-    agents = top + TOP + 32 + (height - TOP - 64) // 2 + 32
+    agents = top + agents_top()
     click_at(pointer, left + 100, agents + 4 + 16)
     # The one with the keyboard shows also in a closed group.
     # Below it comes the other group.
@@ -1596,6 +1602,16 @@ def notices(pointer):
     gone("kill -9")
 
 
+def pick_theme(pointer, number, name=None):
+    """Picks a line from the menu over the gear. After the 13 dark ones is a line."""
+    left, top, _, height = window()
+    click_at(pointer, left + 8 + 12, top + height - 20)
+    if name:
+        screenshot(name)
+    menu = top + height - 20 - 12 - 4 - (18 * 28 + 9 + 10)
+    click_at(pointer, left + 8 + 100, menu + 5 + 28 * number + 9 * (number > 12) + 14)
+
+
 # Behind everything, a pane, and the red of terminals.
 THEMES = {"catppuccin-macchiato": ["1e2030", "24273a", "ed8796"], "tokyo-night": ["16161e", "1a1b26", "f7768e"], "github-light": ["f6f8fa", "ffffff", "cf222e"]}
 
@@ -1603,7 +1619,6 @@ THEMES = {"catppuccin-macchiato": ["1e2030", "24273a", "ed8796"], "tokyo-night":
 def themes(pointer):
     """The theme of the settings, in the window and in terminals."""
     config = pathlib.Path(os.environ["XDG_CONFIG_HOME"], "knui/config.toml")
-    config.parent.mkdir(parents=True)
     folder = new_folder("colours", red="clear; printf '\\033[41m%2000s\\033[0m\\n'\n")
     pixel = lambda x, y: bytes(picture(x, y, 1, 1).get_pixels()[:3]).hex()
 
@@ -1612,24 +1627,52 @@ def themes(pointer):
         pane = left + SIDEBAR + GAP
         return [pixel(left + 3, top + 100), pixel(pane + 300, top + 500), pixel(pane + 100, top + TOP + 28 + 60)]
 
-    app = None
-    for name in ("github-light", "tokyo-night"):
-        if app:
-            kill(app)
-        config.write_text(f'theme = "{name}"  # mine\n')
-        app = terminal(pointer, folder)
-        if name == "github-light":
-            pointer.type("sh red")
-            pointer.key(ENTER)
-        seen = soon(colours, THEMES[name])
-        screenshot(name)
-        check(f"the window and its terminal have the colours of {name}: {seen}", seen == THEMES[name])
+    app = terminal(pointer, folder)
+    pointer.type("sh red")
+    pointer.key(ENTER)
+    seen = soon(colours, THEMES["catppuccin-macchiato"])
+    check(f"without settings it has the first theme: {seen}", seen == THEMES["catppuccin-macchiato"] and not config.exists())
+    # GNOME makes the virtual mouse when it is first used, which loses a first press.
+    pointer.move(1900, 990)
+    time.sleep(1)
+    pick_theme(pointer, 14, "menu")
+    seen = soon(colours, THEMES["github-light"])
+    screenshot("picked")
+    check(f"the gear's menu changes the window and the terminal that runs: {seen}", seen == THEMES["github-light"])
+    check(f"and it is saved: {config.read_text()}", config.read_text() == 'theme = "github-light"\n')
+    kill(app)
+    app = terminal(pointer, folder)
+    seen = soon(colours, THEMES["github-light"])
+    check(f"it is still there after a restart: {seen}", seen == THEMES["github-light"])
+    left, top, _, height = window()
+    click_at(pointer, left + 8 + 12, top + height - 20)
+    in_menu = lambda: pixel(left + 220, top + height - 200)
+    was = in_menu()
+    config.write_text('theme = "tokyo-night"  # mine\n')
+    seen = soon(colours, THEMES["tokyo-night"])
+    screenshot("edited")
+    check(f"an edited file changes them too: {seen}", seen == THEMES["tokyo-night"])
+    seen = was, soon(in_menu, "16161e")
+    check(f"and closes the menu, which has the last colours: {seen}", seen == ("ffffff", "16161e"))
     # It runs since the last theme.
     was = programs()
-    config.write_text('theme = "github-light"\n')
+    pick_theme(pointer, 14)
     seen = soon(colours, THEMES["github-light"])
-    screenshot("changed")
-    check(f"an edited file changes the window and the terminal that runs: {seen}", seen == THEMES["github-light"] and programs() == was)
+    check(f"a pick keeps the comments and the programs: {config.read_text()}", seen == THEMES["github-light"] and config.read_text() == 'theme = "github-light"  # mine\n' and programs() == was)
+    # The last one is over the first.
+    left, top, _, height = window()
+    click_at(pointer, left + 8 + 12, top + height - 20)
+    for key in (0xFF54, 0xFF52, ENTER):
+        pointer.key(key)
+    seen = soon(config.read_text, 'theme = "solarized-light"  # mine\n')
+    check(f"the arrows and Enter pick one too: {seen}", "solarized-light" in seen)
+    config.chmod(0o400)
+    pick_theme(pointer, 14)
+    seen = soon(colours, THEMES["github-light"])
+    settled(0.5)
+    screenshot("not saved")
+    config.chmod(0o600)
+    check(f"what can't be saved still counts: {seen}", seen == THEMES["github-light"] and "solarized-light" in config.read_text())
     config.write_text('theme = "nope"\n')
     bar = lambda: pixel(right_side() - 40, window()[1] + TOP + 12)
     seen = soon(bar, "f6f8fa"), colours()[0]

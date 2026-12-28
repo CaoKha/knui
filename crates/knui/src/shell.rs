@@ -678,6 +678,13 @@ impl State {
         }
     }
 
+    /// Offers the themes over their button, or closes them if they are offered already.
+    pub(crate) fn toggle_themes(&mut self, button: [f32; 4], scale: f32) {
+        if !matches!(self.close_menu(), Some(Offer::Themes(_))) {
+            self.menus.open_themes(self.settings.theme(), button, scale);
+        }
+    }
+
     /// Offers what can be done with the space of a pane.
     pub(crate) fn offer_deeds(&mut self, pane: PaneId, at: PointerPress, tx: &mut Tx) {
         self.close_menu();
@@ -1082,6 +1089,11 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Choice::New(new)) => s.pick(new, tx),
         Some(Choice::OfPage(question, chosen)) => s.web.answer_menu(question, chosen),
         Some(Choice::OfPane(pane, deed)) => s.act(pane, deed, tx),
+        Some(Choice::Theme(theme)) => {
+            s.settings.choose(theme);
+            s.repaint(tx);
+            changed = true;
+        }
         None => {}
     }
     changed |= s.update_settings(tx);

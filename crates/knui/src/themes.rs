@@ -7,6 +7,7 @@ use crate::look::{Look, Palette};
 pub(crate) struct Theme {
     /// What the settings call it.
     pub(crate) name: &'static str,
+    pub(crate) title: &'static str,
     pub(crate) look: Look,
 }
 
@@ -14,6 +15,7 @@ pub(crate) struct Theme {
 pub(crate) static THEMES: LazyLock<[Theme; 18]> = LazyLock::new(|| {
     SOURCES.map(|source| Theme {
         name: source.name,
+        title: source.title,
         look: source.palette.into(),
     })
 });
@@ -31,12 +33,14 @@ impl Theme {
 
 struct Source {
     name: &'static str,
+    title: &'static str,
     palette: Palette,
 }
 
 const SOURCES: [Source; 18] = [
     Source {
         name: "catppuccin-macchiato",
+        title: "Catppuccin Macchiato",
         palette: Palette {
             light: false,
             window: [
@@ -51,6 +55,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "catppuccin-mocha",
+        title: "Catppuccin Mocha",
         palette: Palette {
             light: false,
             window: [
@@ -65,6 +70,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "catppuccin-frappe",
+        title: "Catppuccin Frappé",
         palette: Palette {
             light: false,
             window: [
@@ -79,6 +85,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "dracula",
+        title: "Dracula",
         palette: Palette {
             light: false,
             window: [
@@ -93,6 +100,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "everforest-dark",
+        title: "Everforest Dark",
         palette: Palette {
             light: false,
             window: [
@@ -107,6 +115,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "github-dark",
+        title: "GitHub Dark",
         palette: Palette {
             light: false,
             window: [
@@ -121,6 +130,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "gruvbox-dark",
+        title: "Gruvbox Dark",
         palette: Palette {
             light: false,
             window: [
@@ -135,6 +145,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "kanagawa",
+        title: "Kanagawa",
         palette: Palette {
             light: false,
             window: [
@@ -149,6 +160,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "nord",
+        title: "Nord",
         palette: Palette {
             light: false,
             window: [
@@ -163,6 +175,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "rose-pine",
+        title: "Rosé Pine",
         palette: Palette {
             light: false,
             window: [
@@ -177,6 +190,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "solarized-dark",
+        title: "Solarized Dark",
         palette: Palette {
             light: false,
             window: [
@@ -191,6 +205,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "tokyo-night",
+        title: "Tokyo Night",
         palette: Palette {
             light: false,
             window: [
@@ -205,6 +220,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "tokyo-night-storm",
+        title: "Tokyo Night Storm",
         palette: Palette {
             light: false,
             window: [
@@ -219,6 +235,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "catppuccin-latte",
+        title: "Catppuccin Latte",
         palette: Palette {
             light: true,
             window: [
@@ -233,6 +250,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "github-light",
+        title: "GitHub Light",
         palette: Palette {
             light: true,
             window: [
@@ -247,6 +265,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "gruvbox-light",
+        title: "Gruvbox Light",
         palette: Palette {
             light: true,
             window: [
@@ -261,6 +280,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "rose-pine-dawn",
+        title: "Rosé Pine Dawn",
         palette: Palette {
             light: true,
             window: [
@@ -275,6 +295,7 @@ const SOURCES: [Source; 18] = [
     },
     Source {
         name: "solarized-light",
+        title: "Solarized Light",
         palette: Palette {
             light: true,
             window: [

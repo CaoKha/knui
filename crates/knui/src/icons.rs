@@ -43,6 +43,7 @@ icons! {
     PULL "pull"
     PYTHON "python"
     RELOAD "reload"
+    SETTINGS "settings"
     SHIELD "shield"
     SHIELD_OFF "shield-off"
     SPLIT_DOWN "split-down"

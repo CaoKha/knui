@@ -8,6 +8,7 @@ use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use crate::branches::Branches;
 use crate::icons;
 use crate::look::{BADGE, HEADING, LETTER, Look, NAME, PLAIN, SMALL};
+use crate::menu;
 use crate::shell::{self, Place, State};
 use crate::under::{self, Under};
 use crate::view::{LINE, TOP, button, name_field};
@@ -17,6 +18,8 @@ pub(crate) const WIDTH: f32 = 256.0;
 const HEAD: f32 = 32.0;
 const SPACE: f32 = 32.0;
 const AGENT: f32 = 36.0;
+/// Under the lists.
+const FOOT: f32 = 40.0;
 /// How much of a space's name shows beside its branch.
 const LONGEST_NAME: f32 = 150.0;
 /// The same for the space beside an agent.
@@ -216,6 +219,12 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         "Open a folder as a space",
         |_, tx| shell::pick_folder(tx),
     );
+    let foot = row()
+        .w_full()
+        .h(FOOT)
+        .px(8.0)
+        .center_y()
+        .child(menu::gear(look));
     col()
         .w(WIDTH)
         .h_full()
@@ -225,6 +234,7 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         .child(list("spaces").children(spaces))
         .child(heading(look, "Agents").border_sides([LINE, 0.0, 0.0, 0.0], look.border))
         .child(list("agents").children(none).children(groups))
+        .child(foot)
 }
 
 /// Hides the sidebar, or shows it again.
