@@ -140,12 +140,12 @@ class Input:
     def scroll(self, dy):
         self.send("NotifyPointerAxis", "(ddu)", 0.0, dy, 0)
 
-    def key(self, *syms):
+    def key(self, *syms, pause=0.03):
         for sym in syms:
             self.send("NotifyKeyboardKeysym", "(ub)", sym, True)
         for sym in reversed(syms):
             self.send("NotifyKeyboardKeysym", "(ub)", sym, False)
-        time.sleep(0.03)
+        time.sleep(pause)
 
     @contextlib.contextmanager
     def held(self, sym):
@@ -156,15 +156,42 @@ class Input:
 
     def type(self, text):
         for ch in text:
-            self.key(ord(ch))
+            self.key(ord(ch), pause=0.015)
 
 
-def screenshot(name):
+def screenshot(name, whole=False):
+    """A picture of the window and what is around it, to look at. One of the whole screen takes seconds."""
     path = str(OUT / f"{SCENARIO}-{STAMP}-{name}.png")
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    bus.call_sync("org.gnome.Shell", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot",
-                  GLib.Variant("(bbs)", (False, False, path)), None, 0, 5000, None)
+    how, options = "Screenshot", GLib.Variant("(bbs)", (False, False, path))
+    if not whole:
+        left, top, width, height = window()
+        right, bottom = map(int, shell_eval("global.display.get_size().join(' ')").split())
+        x, y = max(left - 40, 0), max(top - 40, 0)
+        how = "ScreenshotArea"
+        options = GLib.Variant("(iiiibs)", (x, y, min(left + width + 40, right) - x, min(top + height + 40, bottom) - y, False, path))
+    bus.call_sync("org.gnome.Shell", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", how, options, None, 0, 5000, None)
     print("screenshot", path, flush=True)
+
+
+def settled(most):
+    """Waits until the screen has not changed for a moment, but not longer than this many seconds."""
+    shell_eval("""global._painted ?? (global._painted = {at: 0},
+      global.stage.connect('after-paint', () => { global._painted.at = imports.gi.GLib.get_monotonic_time(); }), 0)""")
+    begin = time.monotonic()
+    while (now := time.monotonic()) - begin < most:
+        # Also from the start, as what was done may not show yet.
+        if now - max(begin, int(shell_eval("global._painted.at")) / 1e6) > 0.15:
+            return
+        time.sleep(0.02)
+
+
+def soon(read, wanted, timeout=5):
+    """What this reads, once it is as wanted, or in the end."""
+    end = time.monotonic() + timeout
+    while (seen := read()) != wanted and time.monotonic() < end:
+        time.sleep(0.05)
+    return seen
 
 
 def wait_for(what, check, timeout=30):
@@ -177,7 +204,7 @@ def wait_for(what, check, timeout=30):
             pass
         time.sleep(0.1)
     with contextlib.suppress(GLib.Error):
-        screenshot("failed")
+        screenshot("failed", whole=True)
     raise SystemExit(f"FAILED: no {what} after {timeout} s")
 
 
@@ -788,18 +815,16 @@ def picture(*area):
 def click_at(pointer, x, y, button=0x110):
     pointer.move(x, y - 1)
     pointer.move(x, y)
-    time.sleep(0.3)
+    settled(0.3)
     pointer.click(button)
-    time.sleep(0.5)
+    settled(0.5)
 
 
 def pick_rename(pointer, x, y, meanwhile=lambda: None):
     """Picks the one thing that the menu of a tab or an agent offers."""
     click_at(pointer, x, y, 0x111)
-    time.sleep(0.5)
     meanwhile()
     click_at(pointer, x + 60, y + 5 + 14)
-    time.sleep(0.5)
 
 
 def tabs(pointer):
@@ -847,11 +872,11 @@ def tabs(pointer):
             pointer.type(name)
         else:
             pointer.key(0xFF08)
-        time.sleep(0.3)
+        settled(0.3)
         screenshot(f"agent-{len(named)}")
         pointer.key(end)
         time.sleep(0.5)
-        named.append(called())
+        named.append(soon(called, None if name is None else "from the list"))
     check(f"the menu of an agent renames its tab: {named}", named == ["from the list", "from the list", None])
 
     shown_agent = programs()[max(programs(), key=int)]
@@ -861,23 +886,22 @@ def tabs(pointer):
         with open(f"/proc/{shown_agent}/fd/0", "w") as terminal:
             terminal.write(f"\033]7501;state={state}\007")
         wait_for(state, lambda: state.title() in activities(), 5)
-        time.sleep(0.5)
+        settled(0.5)
 
-    def rename_agent(name, change):
-        """Types a name in the list, and goes on after the change. Returns what the tab is called."""
+    def rename_agent(name, change, wanted):
+        """Types a name in the list, and goes on after the change. Returns what the tab is called, once it is as wanted."""
         says("blocked")
         pick_rename(pointer, *in_list)
         pointer.type(name)
         change()
-        time.sleep(1)
+        settled(1)
         screenshot(f"agent-{name}")
         pointer.type("done")
         pointer.key(ENTER)
-        time.sleep(1)
-        return called()
+        return soon(called, wanted)
 
     toggle = lambda: click_at(pointer, left + 20, top + TOP // 2)
-    named = [rename_agent("moved", lambda: says("done")), rename_agent("hidden", toggle)]
+    named = [rename_agent("moved", lambda: says("done"), "moveddone"), rename_agent("hidden", toggle, "hidden")]
     toggle()
     check(f"typing goes on when the agent moves in the list, and ends with the sidebar: {named}", named == ["moveddone", "hidden"])
     end_agent = lambda: subprocess.run(["pkill", "-KILL", "-P", str(shown_agent)], check=True)
@@ -889,14 +913,14 @@ def tabs(pointer):
         pointer.key(ENTER)
         pointer.type("blocked")
         pointer.key(ENTER)
-        time.sleep(1)
+        wait_for("the agent again", lambda: "Blocked" in activities(), 5)
         return called() == name and file.exists()
-    rename_agent("ended", end_agent)
+    rename_agent("ended", end_agent, "endeddone")
     check(f"when the agent ends, typing goes on in the tab: {called()}", goes_on("endeddone"))
     pick_rename(pointer, *in_list, end_agent)
     pointer.type("late")
     pointer.key(ENTER)
-    time.sleep(0.5)
+    soon(called, "late")
     check(f"also when it ends before the pick: {called()}", goes_on("late"))
     deed(pointer, 1, "New worktree")
     pick_rename(pointer, *in_tab)
@@ -908,32 +932,34 @@ def tabs(pointer):
     pick_rename(pointer, *in_tab)
     pointer.key(0xFF08)
     pointer.key(ENTER)
+    settled(0.5)
     branch = picture(left + 150, top + TOP + 32 + 4 + 33, 90, 32)
     subprocess.run(["git", "-C", second, "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
     # The app looks when a program does something.
     pointer.type("blocked")
     pointer.key(ENTER)
-    time.sleep(2.5)
-    check("a space shows its branch, and follows it", picture(left + 150, top + TOP + 32 + 4 + 33, 90, 32).get_pixels() != branch.get_pixels())
+    follows = lambda: picture(left + 150, top + TOP + 32 + 4 + 33, 90, 32).get_pixels() != branch.get_pixels()
+    check("a space shows its branch, and follows it", soon(follows, True))
 
     # Under the pointer the icon of a tab is a button.
     count = lambda: [len(space["tabs"]) for space in layout()["spaces"]]
     pointer.key(CTRL, SHIFT, ord("t"))
     wait_for("fourth terminal", lambda: len(programs()) == 4, 5)
-    check(f"tabs: {count()}", count() == [1, 2])
+    check(f"tabs: {soon(count, [1, 2])}", count() == [1, 2])
     shown = left + SIDEBAR + GAP
     pointer.move(shown + 60, top + TOP // 2)
-    time.sleep(0.5)
+    settled(0.5)
     screenshot("hovered")
+    shown_tab = lambda: layout()["spaces"][1]["shown"]
     pointer.key(CTRL, 0xFF56)
-    time.sleep(1)
-    check("Ctrl+PageDown shows the next tab, and then the first one", layout()["spaces"][1]["shown"] == 0)
+    check("Ctrl+PageDown shows the next tab, and then the first one", soon(shown_tab, 0) == 0)
     pointer.key(CTRL, 0xFF56)
-    time.sleep(1)
+    soon(shown_tab, 1)
+    settled(1)
     # The shown tab is the last, and 96 wide, as its name is short.
     x, y = plus(shown, left + panel_side() - GAP - 30)
     click_at(pointer, x + 4 - 96 + 14, y)
-    check("the button on a tab closes it", count() == [1, 1])
+    check("the button on a tab closes it", soon(count, [1, 1]) == [1, 1])
     click_at(pointer, left + panel_side() - GAP - 16, top + TOP + HEAD // 2)
     wait_for("closed pane", lambda: len(programs()) == 2, 5)
     check("the button on a pane closes it", True)
@@ -941,7 +967,7 @@ def tabs(pointer):
     wait_for("another tab", lambda: len(programs()) == 3, 5)
     click_at(pointer, shown + 60, top + TOP // 2, 0x112)
     wait_for("closed tab", lambda: len(programs()) == 2, 5)
-    check("a middle click closes a tab with its program", count() == [1, 1])
+    check("a middle click closes a tab with its program", soon(count, [1, 1]) == [1, 1])
 
     def rename(name, end=lambda: pointer.key(ENTER)):
         """Types a name for the shown tab, and says what it is called after the end."""
@@ -950,17 +976,21 @@ def tabs(pointer):
             pointer.type(name)
         else:
             pointer.key(0xFF08)
-        time.sleep(0.3)
+        settled(0.3)
         screenshot(f"renaming-{name[:3]}")
         end()
+        settled(0.5)
+        written = lambda: file.read_text() if (file := pathlib.Path(second) / "after-renaming").exists() else ""
+        before = written()
         pointer.type("echo >> after-renaming")
         pointer.key(ENTER)
-        time.sleep(1)
+        soon(written, before + "\n")
+        time.sleep(0.5)
         return layout()["spaces"][1]["tabs"][0].get("name")
 
     def end_with_page():
         pointer.key(CTRL, SHIFT, ord("b"))
-        time.sleep(1)
+        settled(1)
         pointer.key(CTRL, SHIFT, ord("w"))
         # Else the page that was there before has the keyboard.
         click_at(pointer, left + 700, top + 400)
@@ -990,13 +1020,17 @@ def tabs(pointer):
     subprocess.run(["git", "init", "-q", "-b", "main", third], check=True)
     (pathlib.Path(third) / "inside").mkdir()
 
+    names = lambda: [space["name"] for space in layout()["spaces"]]
+
     def go(folder):
-        """Goes there with the shell. Returns what the spaces are called then."""
+        """Goes there with the shell."""
         pointer.type(f"cd {folder}")
         pointer.key(ENTER)
-        time.sleep(1.5)
-        return [space["name"] for space in layout()["spaces"]]
-    named = [go(third), go("inside")]
+    go(third)
+    named = [soon(names, ["first", "third"])]
+    go("inside")
+    time.sleep(1.5)
+    named.append(names())
     check(f"a space follows its shell to another project, but not to a folder inside it: {named}", named == [["first", "third"]] * 2)
     screenshot("moved")
     pointer.key(CTRL, SHIFT, ord("t"))
@@ -1006,12 +1040,15 @@ def tabs(pointer):
     check(f"a new tab opens there: {opened}", opened == str(third))
     pointer.key(CTRL, SHIFT, ord("w"))
     wait_for("the tab closed", lambda: len(programs()) == 2, 5)
-    named = go(second)
+    go(second)
+    named = soon(names, ["first", "second"])
     check(f"and it comes back: {named}", named == ["first", "second"])
-    time.sleep(1)
+    settled(1)
     screenshot("page")
     click_at(pointer, left + panel_side() + GAP + 14, top + TOP // 2)
-    shown = layout()["spaces"][1]["panel"]
+    in_panel = lambda: layout()["spaces"][1]["panel"]
+    soon(lambda: in_panel()["open"], False)
+    shown = in_panel()
     check(f"a page has a tab in the panel with such a button, and the panel closes with its last tab: {shown}", not shown["views"] and not shown["open"])
     pane = pane_corner()
     click_at(pointer, left + 20, top + TOP // 2)
@@ -1025,37 +1062,39 @@ def tabs(pointer):
         pointer.move(left + width // 2 + step * 10, top + TOP // 2 + step * 10)
         time.sleep(0.03)
     pointer.send("NotifyPointerButton", "(ib)", 0x110, False)
-    time.sleep(0.5)
+    settled(0.5)
     moved = window()
     check(f"the top moves the window: {moved[0] - left}, {moved[1] - top}", moved[0] - left > 50 and moved[1] - top > 50)
 
     left, top, _, _ = moved
-    names = lambda: [space["name"] for space in layout()["spaces"]]
     # Its first program is gone while the other runs.
     pointer.type("true | sleep 100")
     pointer.key(ENTER)
     time.sleep(1)
     lines = [top + TOP + 32 + 4 + 33 * at + 16 for at in range(2)]
     shown = []
-    for line in lines:
+    for at, line in enumerate(lines):
         click_at(pointer, left + 8 + 8 + 8, line)
-        time.sleep(0.5)
-        shown.append(layout()["shown"])
+        shown.append(soon(lambda: layout()["shown"], at))
     check(f"a press on the letter of a space shows it: {shown}, {names()}", shown == [0, 1] and len(names()) == 2)
     deed(pointer, 1, "Close space")
+    # Closing a space takes a moment, also when it should not.
+    time.sleep(1)
     screenshot("closing")
     check(f"closing a space with a program asks first: {names()}", names() == ["first", "second"])
     answer = lines[1] + 16 + 1 + 8 + 15 + 8 + 12
     click_at(pointer, left + 256 - 8 - 8 - 70, answer)
+    time.sleep(1)
     check(f"and Cancel keeps it: {names()}", names() == ["first", "second"] and len(programs()) == 2)
     deed(pointer, 1, "Close space")
     click_at(pointer, left + 256 - 8 - 8 - 20, answer)
     wait_for("closed space", lambda: len(programs()) == 1, 5)
-    check(f"and Close ends it: {names()}", names() == ["first"])
+    check(f"and Close ends it: {soon(names, ['first'])}", names() == ["first"])
     pointer.type("sleep 100 &")
     pointer.key(ENTER)
     time.sleep(1)
     deed(pointer, 0, "Close space")
+    time.sleep(1)
     screenshot("closing-job")
     check(f"a program in the background counts too: {names()}", names() == ["first"])
     pointer.type("kill %1")
@@ -1063,7 +1102,7 @@ def tabs(pointer):
     time.sleep(1)
     deed(pointer, 0, "Close space")
     wait_for("last space", lambda: not programs(), 5)
-    check(f"a space with waiting shells closes at once: {names()}", names() == [])
+    check(f"a space with waiting shells closes at once: {soon(names, [])}", names() == [])
     screenshot("none")
     app.kill()
     gone("kill -9")
@@ -1072,13 +1111,13 @@ def tabs(pointer):
 def drag(pointer, x, y, far, down=0):
     """Pulls something sideways with the mouse, and perhaps down."""
     pointer.move(x, y)
-    time.sleep(0.5)
+    settled(0.5)
     pointer.send("NotifyPointerButton", "(ib)", 0x110, True)
     for step in range(1, 11):
         pointer.move(x + step * far // 10, y + step * down // 10)
         time.sleep(0.03)
     pointer.send("NotifyPointerButton", "(ib)", 0x110, False)
-    time.sleep(0.5)
+    settled(0.5)
 
 
 def changes(pointer):
@@ -1098,7 +1137,7 @@ def changes(pointer):
     app = terminal(pointer, folder)
     maximise()
     pointer.key(CTRL, SHIFT, ord("g"))
-    time.sleep(1.5)
+    settled(1.5)
     left, top, width, height = window()
     begin = left + panel_side()
     screenshot("offers")
@@ -1107,7 +1146,7 @@ def changes(pointer):
     time.sleep(1)
     click_at(pointer, begin + PANEL // 2, top + TOP + (height - TOP) // 2 - 9)
     wait_for("list", lambda: layout()["spaces"][0]["panel"]["views"] == ["Changes"], 5)
-    time.sleep(1)
+    settled(1)
     screenshot("list")
     # The heading, then files of 28.
     file = lambda at: (begin + 200, top + TOP + 32 + 28 * at + 14)
@@ -1120,13 +1159,16 @@ def changes(pointer):
     # Under the two files and the next heading.
     done = (begin + 200, file(2)[1] + 32)
     click_at(pointer, *done)
-    time.sleep(1)
+    settled(1)
     screenshot("colours")
-    # The sixth line starts the function, in the colour of a keyword.
-    code = picture(begin + 60, done[1] + 14 + 16 * 5, 24, 16)
-    step, code = code.get_n_channels(), code.get_pixels()
-    pixels = [code[at:at + 3] for at in range(0, len(code) - 2, step)]
-    check("a keyword has its colour", any(b > g + 40 and r > g + 15 for r, g, b in pixels))
+
+    def has_keyword():
+        """Whether the sixth line, that of the function, starts in the colour of a keyword."""
+        code = picture(begin + 60, done[1] + 14 + 16 * 5, 24, 16)
+        step, code = code.get_n_channels(), code.get_pixels()
+        pixels = [code[at:at + 3] for at in range(0, len(code) - 2, step)]
+        return any(b > g + 40 and r > g + 15 for r, g, b in pixels)
+    check("a keyword has its colour", soon(has_keyword, True))
     # Five lines, one of them empty and one with a tab, down to the end of the last.
     start = (begin + 61, done[1] + 14 + 16 * 3 + 8)
     lines = (folder / "done.rs").read_text().splitlines()
@@ -1163,27 +1205,29 @@ def changes(pointer):
     here = says(pointer, folder, "echo here").strip()
     check(f"and so does one after another key: {here}", here == "here")
     click_at(pointer, *done)
-    time.sleep(1)
+    settled(1)
     click_at(pointer, *file(1))
-    time.sleep(1)
+    settled(1)
     screenshot("open")
-    lines = [colour(begin + PANEL - 20, y) for y in range(file(1)[1] + 14, file(1)[1] + 300, 8)]
-    check("a file opens to its lines, removed ones red and added ones green",
-          any(r > g + 4 for r, g, _ in lines) and any(g > r + 4 for r, g, _ in lines))
+
+    def has_both():
+        lines = [colour(begin + PANEL - 20, y) for y in range(file(1)[1] + 14, file(1)[1] + 300, 8)]
+        return any(r > g + 4 for r, g, _ in lines) and any(g > r + 4 for r, g, _ in lines)
+    check("a file opens to its lines, removed ones red and added ones green", soon(has_both, True))
     before = picture(begin + 10, top + TOP + 32, PANEL - 40, 28 * 2).get_pixels()
     (folder / "another").write_text("new\n")
     time.sleep(4)
     screenshot("another")
     check("a new file shows by itself", picture(begin + 10, top + TOP + 32, PANEL - 40, 28 * 2).get_pixels() != before)
     click_at(pointer, *file(1))
-    time.sleep(1.5)
+    settled(1.5)
     screenshot("long")
     pointer.move(begin + PANEL // 2, top + height // 2)
     time.sleep(1)
     smooth(pointer)
     before = picture(begin + 10, top + TOP + 200, PANEL - 40, 400).get_pixels()
     scroll_for(pointer, 2)
-    time.sleep(0.5)
+    settled(0.5)
     screenshot("scrolled")
     check("other lines show after that", picture(begin + 10, top + TOP + 200, PANEL - 40, 400).get_pixels() != before)
     here = says(pointer, folder, "echo here").strip()
@@ -1193,7 +1237,7 @@ def changes(pointer):
     middle = top + height // 2
     click_at(pointer, begin + 80, middle)
     scroll_for(pointer, 2)
-    time.sleep(0.5)
+    settled(0.5)
     with pointer.held(SHIFT):
         click_at(pointer, begin + 80, middle)
     screenshot("far")
@@ -1253,14 +1297,14 @@ cat {K}/tests/github.json
     for number in range(2):
         x, y = in_tabs[0] - 90, in_tabs[1] + 12 + 4 + 5 + 28 * number + 14
         pointer.move(x, y)
-        time.sleep(0.5)
+        settled(0.5)
         # Between the names and the keys, in each line.
         lines = [picture(x, in_tabs[1] + 12 + 4 + 5 + 28 * line + 14, 1, 1).get_pixels()[:3] for line in range(2)]
         lit.append(sum(lines[number]) > sum(lines[1 - number]))
     check(f"the line under the pointer is highlighted: {lit}", all(lit))
     screenshot("menu")
     pointer.key(ESCAPE)
-    time.sleep(0.5)
+    settled(0.5)
     here = says(pointer, folder, "echo here").strip()
     check(f"Escape closes a menu, and the terminal has the keys again: {here}", here == "here" and len(programs()) == 1)
     pick(pointer, in_tabs, 0, -60)
@@ -1270,12 +1314,12 @@ cat {K}/tests/github.json
         pointer.key(key)
     wait_for("agent", (folder / "started").exists, 5)
     check("the + of the tabs opens a terminal, or an agent in the folder of the space",
-          (folder / "started").read_text().strip() == str(folder) and len(layout()["spaces"][0]["tabs"]) == 3)
-    time.sleep(1)
+          (folder / "started").read_text().strip() == str(folder) and soon(lambda: len(layout()["spaces"][0]["tabs"]), 3) == 3)
+    settled(1)
     screenshot("agent")
     for _ in range(2):
         pointer.key(CTRL, SHIFT, ord("w"))
-        time.sleep(0.5)
+        settled(0.5)
     wait_for("one terminal", lambda: len(programs()) == 1, 5)
     titled("bash")
 
@@ -1309,13 +1353,13 @@ cat {K}/tests/github.json
     check(f"a pull request opens as a page, and only once: {views()}", views() == ["Pulls", "Page"])
 
     # The page is a window above the app's, which the menu has to cover.
-    time.sleep(1)
+    settled(1)
     click_at(pointer, *in_panel())
     screenshot("over")
     pointer.key(ESCAPE)
-    time.sleep(0.5)
+    settled(0.5)
     pointer.key(CTRL, SHIFT, ord("l"))
-    time.sleep(0.5)
+    settled(0.5)
     pointer.type(f"{SITE}/page/typed")
     pointer.key(ENTER)
     titled("typed")
@@ -1328,7 +1372,7 @@ cat {K}/tests/github.json
         time.sleep(0.3)
         lost = len(site.read_text().splitlines()) == before
         end()
-        time.sleep(0.5)
+        settled(0.5)
         pointer.type("k")
         time.sleep(0.5)
         heard = [line for line in site.read_text().splitlines()[before:] if line.startswith("typed typed ")]
@@ -1337,7 +1381,7 @@ cat {K}/tests/github.json
     pointer.key(CTRL, SHIFT, ord("b"))
     wait_for("new page", lambda: len(views()) == 3, 5)
     pointer.key(ESCAPE)
-    time.sleep(0.5)
+    settled(0.5)
     pointer.key(CTRL, SHIFT, ord("w"))
     titled("typed")
     check("the keys that a menu shows work in it", views() == ["Pulls", "Page"])
@@ -1361,6 +1405,8 @@ cat {K}/tests/github.json
     (folder / "broken").touch()
     before = len(asked())
     click_at(pointer, left + width - GAP - 24 - 4 - 12 - BUTTONS, top + TOP // 2)
+    soon(lambda: len(asked()), before + 1)
+    time.sleep(2)
     screenshot("broken")
     check(f"a press reads the lists again: {len(asked()) - before}", len(asked()) == before + 1)
 
@@ -1369,12 +1415,12 @@ cat {K}/tests/github.json
     check(f"dragging its side over a terminal makes it wider: {begin - line}", abs(begin - line - 100) <= 2)
     drag(pointer, begin - 104, top + 400, 100)
     pick(pointer, in_panel(), 0)
-    time.sleep(0.5)
+    settled(0.5)
     pointer.type(f"{SITE}/page/new")
     pointer.key(ENTER)
     titled("new")
     check("the + of the panel opens a page, and takes its address", True)
-    time.sleep(1)
+    settled(1)
     # The page has the keyboard, and takes it back as soon as it may, which would end the drag.
     drag(pointer, begin - 4, top + 400, 100)
     line = side()
@@ -1387,7 +1433,7 @@ cat {K}/tests/github.json
     titled("bash")
     toggle = left + width - GAP - BUTTONS - 12, top + TOP // 2
     click_at(pointer, *toggle)
-    check(f"in a panel of {left + width - line} the buttons keep their place", layout()["spaces"][0]["panel"]["open"] is False)
+    check(f"in a panel of {left + width - line} the buttons keep their place", soon(lambda: layout()["spaces"][0]["panel"]["open"], False) is False)
     click_at(pointer, *toggle)
     drag(pointer, line - 4, top + 400, -700)
     line = side()
@@ -1404,7 +1450,7 @@ cat {K}/tests/github.json
     screenshot("nowhere")
     check("a folder outside of a repository is not asked for", len(asked()) == before)
     pointer.key(CTRL, SHIFT, ord("g"))
-    time.sleep(0.5)
+    settled(0.5)
     screenshot("closed")
     subprocess.run(["git", "-C", folder, "symbolic-ref", "HEAD", "refs/heads/third"], check=True)
     pointer.type(f"cd {folder}")
@@ -1488,7 +1534,7 @@ def notices(pointer):
     minimise()
     wait_for("notification", shown, 10)
     time.sleep(1)
-    screenshot("banner")
+    screenshot("banner", whole=True)
     before = layout()["spaces"][0]
     pointer.move(1900, 100)
     pointer.move(1902, 100)
@@ -1560,12 +1606,8 @@ def deed(pointer, space, name):
     down = {"New worktree": 0, "Open worktree": 28, "Remove worktree": 65, "Close space": 93 if git.is_file() else 65}
     x, y = left + 60, top + TOP + 32 + 4 + 33 * space + 16
     click_at(pointer, x, y, 0x111)
-    time.sleep(0.5)
-    # Each takes seconds.
-    if not (OUT / f"{SCENARIO}-{STAMP}-menu-{len(offered)}.png").exists():
-        screenshot(f"menu-{'worktree' if git.is_file() else 'space'}")
+    screenshot(f"menu-{'worktree' if git.is_file() else 'space'}")
     click_at(pointer, x + 60, y + 5 + down[name] + 14)
-    time.sleep(0.5)
 
 
 def in_repository(pointer):
@@ -1591,9 +1633,12 @@ def in_repository(pointer):
     def open_other(space, number):
         """Opens a worktree from the list under a space."""
         deed(pointer, space, "Open worktree")
+        now = lambda: (names(), layout()["shown"])
+        before = now()
         click_at(pointer, left + 60, top + TOP + 32 + 4 + 33 * (space + 1) + 8 + 28 * number + 14)
-        time.sleep(1.5)
-        return names(), layout()["shown"]
+        soon(lambda: now() != before, True)
+        settled(1.5)
+        return now()
 
     return app, git, trees, names, functools.partial(deed, pointer), open_other
 
@@ -1604,7 +1649,7 @@ def worktrees(pointer):
     first, second = (K / ".local/r/h" / name for name in ("first", "second"))
     left, top, _, _ = window()
     deed(1, "Open worktree")
-    time.sleep(0.5)
+    settled(0.5)
     screenshot("none")
     deed(1, "New worktree")
     pointer.type("no good")
@@ -1623,7 +1668,8 @@ def worktrees(pointer):
     pointer.type("fix/login")
     pointer.key(ENTER)
     wait_for("space of the worktree", lambda: len(programs()) == 3, 10)
-    time.sleep(1)
+    soon(lambda: layout()["shown"], 2)
+    settled(1)
     screenshot("made")
     space = layout()["spaces"][-1]
     branch = subprocess.run(["git", "-C", space["folder"], "branch", "--show-current"], check=True, capture_output=True, text=True).stdout.strip()
@@ -1640,7 +1686,7 @@ def worktrees(pointer):
     deed(1, "New worktree")
     pointer.type("typed ")
     wait_for("space of the slow worktree", lambda: len(programs()) == 4, 10)
-    time.sleep(1)
+    settled(1)
     screenshot("both")
     hook.unlink()
     pointer.key(CTRL, SHIFT, ord("w"))
@@ -1651,7 +1697,7 @@ def worktrees(pointer):
     deed(1, "New worktree")
     pointer.key(CTRL, SHIFT, ord("t"))
     wait_for("new terminal", lambda: len(programs()) == 4, 5)
-    time.sleep(1)
+    settled(1)
     pointer.type("exit")
     pointer.key(ENTER)
     wait_for("keys in the new terminal", lambda: len(programs()) == 3, 5)
@@ -1681,7 +1727,7 @@ def removal(pointer):
     pointer.type("fix/login")
     pointer.key(ENTER)
     wait_for("space of the worktree", lambda: len(programs()) == 3, 10)
-    time.sleep(1)
+    settled(1)
     deed(2, "Close space")
     wait_for("closed space", lambda: len(programs()) == 2, 5)
     check(f"closing its space keeps a worktree: {names()}", names() == two and tree.exists())
@@ -1707,7 +1753,8 @@ def removal(pointer):
     check(f"nothing goes that the question had not: {names()}", (tree / "late").exists() and (tree / ".env").exists())
     answer(6, 31)
     wait_for("removed worktree", lambda: not tree.exists(), 10)
-    time.sleep(1)
+    soon(names, two)
+    settled(1)
     screenshot("removed")
     left_over = git("worktree", "list", "--porcelain").count("worktree "), git("branch", "--list", "fix/login").strip()
     check(f"Remove deletes the folder and closes the space, and the branch stays: {names()}, {left_over}",
@@ -1866,7 +1913,7 @@ def run_agent(pointer):
     settings.write_text(f"PATH={ours.parent}:$PATH\n")
     pointer.type(f". {settings}; claude --model haiku")
     pointer.key(ENTER)
-    time.sleep(6)
+    time.sleep(8)
     screenshot("asks")
     pointer.key(ENTER)  # It asks whether to trust the folder.
     wait_for("Idle", lambda: status() == "Idle", 20)
@@ -2026,7 +2073,7 @@ def browse(pointer, site):
     left, top = page_corner()
     right = right_side()
     pointer.move(left + 100, top + 600)
-    time.sleep(1)
+    settled(1)
 
     def hears(line):
         wait_for(line, lambda: line in site.read_text().splitlines(), 10)
@@ -2034,16 +2081,18 @@ def browse(pointer, site):
     def click(x, y):
         pointer.move(x, y - 1)
         pointer.move(x, y)
-        time.sleep(0.2)
+        settled(0.2)
         pointer.click()
-        time.sleep(0.5)
+        settled(0.5)
 
     def row(number):
         click(left + 100, top + 40 + 60 * number)
+        # The page, its site or the engine may have to answer first.
+        time.sleep(1)
 
     def visit(address):
         pointer.key(CTRL, SHIFT, ord("l"))
-        time.sleep(0.5)
+        settled(0.5)
         pointer.type(address)
         pointer.key(ENTER)
     hears("unasked popup null")
@@ -2051,22 +2100,22 @@ def browse(pointer, site):
 
     row(0)
     wait_for("window to sign in", lambda: shell_eval("global.display.focus_window?.title") == f"{SITE} – Popup", 10)
-    time.sleep(0.5)
+    settled(0.5)
     pointer.type("me")
     pointer.key(CTRL, ord("a"))
     pointer.key(CTRL, ord("x"))
     x, y, _, _ = window()
     click_at(pointer, x + 100, y + 60, 0x111)
-    time.sleep(0.3)
+    settled(0.3)
     pointer.key(UP)  # To paste as plain text, as there is nothing to select.
-    time.sleep(0.2)
+    settled(0.2)
     screenshot("popup")
     pointer.key(ENTER)
-    time.sleep(0.3)
+    settled(0.3)
     pointer.key(ENTER)
     hears("opener heard me")
     titled("browse")
-    time.sleep(1)
+    settled(1)
     check("a window to sign in has the right size, names its site, has a menu, and reports back to the page", "popup of 600x400, opener true" in site.read_text())
 
     for name in ("report.txt", "report (1).txt"):
@@ -2075,7 +2124,7 @@ def browse(pointer, site):
     check("downloads are saved, each in a file of its own", True)
     visit(f"127.0.0.1:{PORT}/slow")
     wait_for("slow download", lambda: any(saved.glob("slow*")), 5)
-    time.sleep(1)
+    settled(1)
     screenshot("download")
     click(right - 34, top - BAR // 2)
     hears("slow download ended")
@@ -2104,16 +2153,16 @@ def browse(pointer, site):
     check("a dialog that comes after it doesn't let Enter agree to a permission", True)
 
     row(8)
-    time.sleep(0.5)
+    settled(0.5)
     visit(f"{SITE}/page/after")
     titled("after")
-    time.sleep(0.5)
+    settled(0.5)
     pointer.type("a")
     hears("typed after a")
     screenshot("withdrawn")
     visit(f"{SITE}/browse")
     titled("browse")
-    time.sleep(1)
+    settled(1)
     check("a page that goes away takes its question with it", True)
 
     portal.picks = [[folder / "a.txt", folder / "b.txt"], None, [folder]]
@@ -2351,6 +2400,7 @@ def menus_in_place(pointer):
     for name, middle in (("tabs", side - GAP - 12), ("panel", side + GAP + 96 + 4 + 12)):
         click_at(pointer, middle * scale, (top + TOP // 2) * scale)
         screenshot(f"menu-{name}")
+        wait_for("menu", place, 5)
         found = place().rsplit(" ", 1)[0]
         pointer.key(ESCAPE)
         x = middle + 12 - 220 if name == "tabs" else middle - 12
@@ -2361,6 +2411,7 @@ def menus_in_place(pointer):
         click_at(pointer, x * scale, y * scale, 0x111)
         time.sleep(0.3)
         screenshot("menu-page")
+        wait_for("menu of the page", place, 5)
         found = tuple(map(int, place().split()))
         pointer.key(ESCAPE)
         time.sleep(0.3)
