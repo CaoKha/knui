@@ -1,14 +1,23 @@
 [workspace]
 resolver = "3"
-members = ["crates/knui-core", "crates/knui-terminal", "crates/knui-web", "crates/knui-wire"]
+members = ["crates/knui", "crates/knui-core", "crates/knui-terminal", "crates/knui-web", "crates/knui-wire"]
 exclude = [".local"]
 
 [workspace.package]
 edition = "2024"
 
 [workspace.dependencies]
+knui-core = { path = "crates/knui-core" }
 knui-terminal = { path = "crates/knui-terminal" }
 knui-wire = { path = "crates/knui-wire" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["x11", "embedded-fonts", "native-file-dialog", "png"] }
+
+# Rune's patched dependencies, at the same commit.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 
 [profile.release]
 codegen-units = 16

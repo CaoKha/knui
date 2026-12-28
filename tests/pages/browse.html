@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>browse</title>
+<style>
+  body { margin: 0; font-size: 20px }
+  button, a, input { position: absolute; left: 40px; width: 300px; height: 40px }
+</style>
+<!-- One row each, 60 apart, for the test to click. -->
+<button style="top: 20px" onclick="open('/popup', 'signin', 'width=600,height=400')">Sign in</button>
+<a style="top: 80px" href="/file">Download</a>
+<button style="top: 140px" onclick="navigator.clipboard.readText().then(() => log('clipboard yes'), e => log('clipboard', e.name))">Clipboard</button>
+<input style="top: 210px" type="file" multiple accept=".txt,image/*">
+<button style="top: 260px" onclick="log('prompt', prompt('Your name?', 'nobody'))">Prompt</button>
+<a style="top: 320px" href="/private">Private</a>
+<a style="top: 380px" href="/page/linked" target="_blank">New page</a>
+<button style="top: 440px" onclick="log('confirm', confirm('Sure?'))">Confirm</button>
+<button style="top: 500px" onclick="locate()">Location</button>
+<button style="top: 560px" onclick="this.disabled = true; locate(); setTimeout(() => log('both', confirm('Both?')), 300)">Both</button>
+<button style="top: 670px" onclick="open('/popup', 'plain', 'popup')">Any size</button>
+<script>
+  const log = (...words) => fetch("/log/" + encodeURIComponent(words.map(String).join(" ")));
+  const locate = () => navigator.geolocation.getCurrentPosition(() => log("location yes"), e => log("location", e.message));
+  log("loaded browse");
+  setTimeout(() => log("unasked popup", open("/popup", "unasked", "width=300,height=300")), 100);
+  addEventListener("message", e => log("opener heard", e.data));
+  document.querySelector("input").addEventListener("change", async e => {
+    for (const file of e.target.files) await log("file", file.name, await file.text());
+  });
+</script>

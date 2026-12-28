@@ -1,0 +1,633 @@
+//! The web pages. [`Web::send`] compares what each page should be with what the engine was told, and
+//! sends the difference, so an engine that crashed only needs to be told everything again.
+
+use std::collections::HashMap;
+use std::iter;
+use std::mem;
+use std::path::PathBuf;
+use std::sync::mpsc::TryRecvError;
+use std::time::{Duration, Instant};
+
+use knui_wire::{
+    Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, ParentWindow, Pick, Progress,
+    Question, QuestionId, Shortcut,
+};
+use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rune::{NativeView, TextEdit, Waker};
+
+use crate::engine::Engine;
+
+/// An engine that stops sooner than this after it started is not started again by itself.
+const STABLE: Duration = Duration::from_secs(10);
+/// How many events to take in before the window is drawn again.
+const EVENTS: usize = 256;
+
+pub(crate) struct Web {
+    profile: PathBuf,
+    downloads: PathBuf,
+    wake: Waker,
+    engine: Option<Running>,
+    /// How many engines there were. Each numbers its questions from the start.
+    engines: u32,
+    pages: HashMap<PageId, Page>,
+    /// The page to give the keyboard to.
+    focus: Option<PageId>,
+    /// The page that the engine lets take the keyboard.
+    keyboard: Option<PageId>,
+}
+
+struct Running {
+    engine: Engine,
+    since: Instant,
+}
+
+pub(crate) struct Page {
+    pub(crate) view: NativeView,
+    pub(crate) title: String,
+    pub(crate) url: String,
+    /// Where to go once it is open.
+    load: Option<String>,
+    pub(crate) nav: Nav,
+    /// Whether its process died, until it is loaded again.
+    pub(crate) crashed: bool,
+    /// What it waits for, the oldest first.
+    questions: Vec<Asked>,
+    /// What the user allowed. The page hears it once it has the keyboard back, as Chromium still
+    /// refuses the clipboard to a page without it.
+    allowed: Vec<QuestionId>,
+    /// The files it saves, the newest last, and those that ended without the user's notice.
+    downloads: Vec<Download>,
+    want: Want,
+    engine: Told,
+}
+
+#[derive(Default)]
+pub(crate) struct Nav {
+    pub(crate) loading: bool,
+    pub(crate) can_go_back: bool,
+    pub(crate) can_go_forward: bool,
+}
+
+pub(crate) struct Asked {
+    pub(crate) id: QuestionId,
+    pub(crate) site: String,
+    pub(crate) question: Question,
+    /// What the user has typed, if the page wants a text.
+    pub(crate) field: Option<TextEdit>,
+}
+
+pub(crate) struct Download {
+    id: DownloadId,
+    pub(crate) name: String,
+    pub(crate) progress: Progress,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Shown,
+    Hidden,
+    Closed,
+}
+
+/// What the engine knows of a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    Nothing,
+    Opening,
+    Open { shown: bool },
+    Closing,
+}
+
+/// What the rest of the app has to react to.
+pub(crate) enum Change {
+    Titled,
+    /// It has another address.
+    Moved(PageId),
+    Pressed(PageId),
+    TabbedOut {
+        page: PageId,
+        backward: bool,
+    },
+    Shortcut(Shortcut),
+    /// A page waits for an answer.
+    Asks,
+    AsksFiles(Files),
+    AsksMenu(PageMenu),
+    /// A question went away, and with it perhaps what had the keyboard.
+    Withdrawn(QuestionId),
+    /// A link asks for a page of its own.
+    NewPage {
+        beside: PageId,
+        url: String,
+    },
+    Opened,
+    /// It is gone, perhaps because it closed itself.
+    Closed(PageId),
+    /// Its process died, and only a user brings it back.
+    Crashed,
+    /// The engine is gone, perhaps with a new one in its place already.
+    EngineEnded,
+}
+
+/// The menu that a page waits for.
+pub(crate) struct PageMenu {
+    pub(crate) id: QuestionId,
+    /// Where it belongs in the window.
+    pub(crate) at: (i32, i32),
+    pub(crate) lines: Vec<MenuLine>,
+}
+
+/// The files that a page waits for.
+pub(crate) struct Files {
+    pub(crate) site: String,
+    pub(crate) pick: Pick,
+    pub(crate) kinds: Vec<FileKind>,
+    pub(crate) reply: FilesReply,
+}
+
+/// Which question the picked files answer. The engine can be another one by then.
+#[derive(Clone, Copy)]
+pub(crate) struct FilesReply {
+    engine: u32,
+    id: QuestionId,
+}
+
+/// A field with a text that typing replaces.
+pub(crate) fn selected(text: &str) -> TextEdit {
+    let mut edit = TextEdit::new(text);
+    (edit.anchor, edit.focus) = (0, text.len());
+    edit
+}
+
+impl Asked {
+    fn new(id: QuestionId, site: String, question: Question) -> Self {
+        let field = match &question {
+            Question::Prompt { suggested, .. } => Some(selected(suggested)),
+            Question::Use(_) | Question::Alert(_) | Question::Confirm(_) => None,
+        };
+        Self {
+            id,
+            site,
+            question,
+            field,
+        }
+    }
+
+    /// Whether the page stands still until the answer.
+    pub(crate) fn is_dialog(&self) -> bool {
+        match self.question {
+            Question::Alert(_) | Question::Confirm(_) | Question::Prompt { .. } => true,
+            Question::Use(_) => false,
+        }
+    }
+
+    /// What the user agrees to, with what they typed.
+    pub(crate) fn yes(&self) -> Answer {
+        match &self.field {
+            None => Answer::Yes,
+            Some(field) => Answer::Text(field.text.clone()),
+        }
+    }
+}
+
+impl Page {
+    /// The question to show.
+    pub(crate) fn question(&self) -> Option<&Asked> {
+        self.questions.first()
+    }
+
+    /// The download to show.
+    pub(crate) fn download(&self) -> Option<&Download> {
+        self.downloads.last()
+    }
+
+    fn parent_window(&self) -> Option<ParentWindow> {
+        match self.view.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Xlib(window) => window.window.try_into().ok().map(ParentWindow),
+            RawWindowHandle::Xcb(window) => Some(ParentWindow(window.window.get())),
+            _ => None,
+        }
+    }
+
+    /// The next thing to tell the engine.
+    fn next_command(&mut self, page: PageId) -> Option<Command> {
+        let (command, told) = match (self.engine, self.want) {
+            (Told::Nothing, Want::Shown) => {
+                let parent = self.parent_window()?;
+                if let Some(url) = self.load.take() {
+                    self.url = url;
+                }
+                let url = self.url.clone(); // Kept, to open the page again after a crash.
+                (Command::Open { page, parent, url }, Told::Opening)
+            }
+            (Told::Open { .. }, Want::Closed) => (Command::Close(page), Told::Closing),
+            (Told::Open { shown: false }, Want::Shown) => {
+                (Command::Show(page), Told::Open { shown: true })
+            }
+            (Told::Open { shown: true }, Want::Hidden) => {
+                (Command::Hide(page), Told::Open { shown: false })
+            }
+            (told @ Told::Open { .. }, _) => (
+                Command::Load {
+                    page,
+                    url: self.load.take()?,
+                },
+                told,
+            ),
+            (Told::Nothing | Told::Opening | Told::Closing, _) => return None,
+        };
+        self.engine = told;
+        Some(command)
+    }
+}
+
+impl Download {
+    fn is_over(&self) -> bool {
+        !matches!(self.progress, Progress::Running { .. })
+    }
+}
+
+impl Web {
+    pub(crate) fn new(profile: PathBuf, downloads: PathBuf, wake: Waker) -> Self {
+        let mut web = Self {
+            profile,
+            downloads,
+            wake,
+            engine: None,
+            engines: 0,
+            pages: HashMap::new(),
+            focus: None,
+            keyboard: None,
+        };
+        web.start_engine();
+        web
+    }
+
+    pub(crate) fn has_engine(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    /// Forgets what only the engine that ended knew.
+    fn engine_ended(&mut self) {
+        self.engine = None;
+        self.keyboard = None;
+        self.pages.retain(|_, page| page.want != Want::Closed);
+        for page in self.pages.values_mut() {
+            page.engine = Told::Nothing;
+            page.view.set_occupied(false);
+            page.crashed = false;
+            page.nav = Nav::default();
+            page.questions.clear();
+            page.allowed.clear();
+            for download in &mut page.downloads {
+                if !download.is_over() {
+                    download.progress = Progress::Failed;
+                }
+            }
+        }
+    }
+
+    /// Starts an engine, which then opens the pages again.
+    pub(crate) fn start_engine(&mut self) {
+        self.engines += 1;
+        self.engine = match Engine::start(&self.profile, &self.downloads, self.wake.clone()) {
+            Ok(engine) => Some(Running {
+                engine,
+                since: Instant::now(),
+            }),
+            Err(error) => {
+                eprintln!("knui: {error:#}");
+                None
+            }
+        };
+    }
+
+    /// Opens a page once it has been shown.
+    pub(crate) fn open(&mut self, page: PageId, url: String) {
+        let view = NativeView::new();
+        let title = String::new();
+        self.pages.insert(
+            page,
+            Page {
+                view,
+                title,
+                url,
+                load: None,
+                nav: Nav::default(),
+                crashed: false,
+                questions: Vec::new(),
+                allowed: Vec::new(),
+                downloads: Vec::new(),
+                want: Want::Hidden,
+                engine: Told::Nothing,
+            },
+        );
+    }
+
+    pub(crate) fn page(&self, page: PageId) -> Option<&Page> {
+        self.pages.get(&page)
+    }
+
+    /// Whether the page can take keys.
+    pub(crate) fn takes_keys(&self, page: PageId) -> bool {
+        self.page(page)
+            .is_some_and(|page| page.engine == Told::Open { shown: true } && !page.crashed)
+    }
+
+    /// Any page that has a window.
+    pub(crate) fn a_window(&self) -> Option<&NativeView> {
+        let mut views = self.pages.values().map(|page| &page.view);
+        views.find(|view| view.window_handle().is_ok())
+    }
+
+    /// Closes the pages that `exists` doesn't know. Their windows go when the engine has closed them.
+    pub(crate) fn retain(&mut self, exists: impl Fn(PageId) -> bool) {
+        for (id, page) in &mut self.pages {
+            if !exists(*id) {
+                page.want = Want::Closed;
+            }
+        }
+    }
+
+    /// Shows this page, if any, and hides the others.
+    pub(crate) fn show_only(&mut self, shown: Option<PageId>) {
+        for (id, page) in &mut self.pages {
+            if page.want != Want::Closed {
+                let is_shown = shown == Some(*id);
+                page.want = if is_shown { Want::Shown } else { Want::Hidden };
+            }
+        }
+    }
+
+    /// Says which page may take the keyboard, if any. Returns whether that is news.
+    pub(crate) fn allow_keyboard(&mut self, page: Option<PageId>) -> bool {
+        let news = self.keyboard != page;
+        if news {
+            self.keyboard = page;
+            self.tell(Command::Keyboard(page));
+        }
+        news
+    }
+
+    /// Says which page gets the keyboard by the next [`Web::send`], if it may still take it then.
+    pub(crate) fn focus(&mut self, page: Option<PageId>) {
+        self.focus = page;
+    }
+
+    pub(crate) fn load(&mut self, page: PageId, url: String) {
+        if let Some(page) = self.pages.get_mut(&page) {
+            page.crashed = false;
+            page.load = Some(url);
+        }
+    }
+
+    pub(crate) fn reload(&mut self, page: PageId) {
+        if let Some(state) = self.pages.get_mut(&page) {
+            state.crashed = false;
+        }
+        self.tell(Command::Reload(page));
+    }
+
+    pub(crate) fn stop(&mut self, page: PageId) {
+        self.tell(Command::Stop(page));
+    }
+
+    pub(crate) fn back(&mut self, page: PageId) {
+        self.tell(Command::Back(page));
+    }
+
+    pub(crate) fn forward(&mut self, page: PageId) {
+        self.tell(Command::Forward(page));
+    }
+
+    /// What the user types to answer a question.
+    pub(crate) fn field(&mut self, page: PageId, id: QuestionId) -> Option<&mut TextEdit> {
+        let mut questions = self.pages.get_mut(&page)?.questions.iter_mut();
+        questions.find(|asked| asked.id == id)?.field.as_mut()
+    }
+
+    /// Answers a question, unless it went away.
+    pub(crate) fn answer(
+        &mut self,
+        page: PageId,
+        id: QuestionId,
+        answer: impl FnOnce(&Asked) -> Answer,
+    ) {
+        if let Some(state) = self.pages.get_mut(&page)
+            && let Some(at) = state.questions.iter().position(|asked| asked.id == id)
+        {
+            let asked = state.questions.remove(at);
+            match (&asked.question, answer(&asked)) {
+                (Question::Use(_), Answer::Yes) => state.allowed.push(id),
+                (_, answer) => self.tell(Command::Answer {
+                    question: id,
+                    answer,
+                }),
+            }
+        }
+    }
+
+    /// Tells what the user chose from a page's menu, if anything.
+    pub(crate) fn answer_menu(&mut self, question: QuestionId, chosen: Option<i32>) {
+        let answer = chosen.map_or(Answer::No, Answer::Chosen);
+        self.tell(Command::Answer { question, answer });
+    }
+
+    /// Gives a page the files that the user picked, unless there were none.
+    pub(crate) fn answer_files(&mut self, reply: FilesReply, files: Vec<String>) {
+        if reply.engine == self.engines {
+            self.tell(Command::Answer {
+                question: reply.id,
+                answer: if files.is_empty() {
+                    Answer::No
+                } else {
+                    Answer::Files(files)
+                },
+            });
+        }
+    }
+
+    /// Cancels the shown download if it runs, and forgets it if it is over. Returns the file it saved.
+    pub(crate) fn end_download(&mut self, page: PageId) -> Option<String> {
+        let downloads = &mut self.pages.get_mut(&page)?.downloads;
+        let Some(over) = downloads.pop_if(|download| download.is_over()) else {
+            let running = downloads.last()?.id;
+            self.tell(Command::CancelDownload(running));
+            return None;
+        };
+        match over.progress {
+            Progress::Saved(file) => Some(file),
+            Progress::Running { .. } | Progress::Failed => None,
+        }
+    }
+
+    /// Takes in what the engine said. Returns whether there may be more.
+    pub(crate) fn update(&mut self, changes: &mut Vec<Change>) -> bool {
+        for _ in 0..EVENTS {
+            let Some(running) = &self.engine else {
+                return false;
+            };
+            match running.engine.next_event() {
+                Ok(event) => changes.extend(self.receive(event)),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => {
+                    let stable = running.since.elapsed() > STABLE;
+                    self.engine_ended();
+                    if stable {
+                        self.start_engine();
+                    }
+                    changes.push(Change::EngineEnded);
+                }
+            }
+        }
+        true
+    }
+
+    /// Tells the engine what should be different. No page gets the keyboard while
+    /// that `must_wait`. Returns whether anything is left for later.
+    pub(crate) fn send(&mut self, must_wait: impl FnOnce() -> bool) -> bool {
+        // Closed without the engine ever having heard of it.
+        self.pages
+            .retain(|_, page| (page.want, page.engine) != (Want::Closed, Told::Nothing));
+        let mut commands: Vec<Command> = self
+            .pages
+            .iter_mut()
+            .flat_map(|(id, page)| iter::from_fn(|| page.next_command(*id)))
+            .collect();
+        // Last, as a hidden page can't take it.
+        let focus = self.focus.take_if(|_| !must_wait());
+        let focus = focus.filter(|page| self.keyboard == Some(*page));
+        commands.extend(focus.map(Command::Focus));
+        for command in commands {
+            self.tell(command);
+        }
+        let waits = |page: &Page| (page.want, page.engine) == (Want::Shown, Told::Nothing);
+        self.focus.is_some() || self.pages.values().any(waits)
+    }
+
+    fn receive(&mut self, event: Event) -> Option<Change> {
+        match event {
+            Event::Opened(id) => {
+                let page = self.pages.get_mut(&id)?;
+                page.engine = Told::Open { shown: true };
+                page.view.set_occupied(true);
+                Some(Change::Opened)
+            }
+            Event::Title { page: id, title } => {
+                self.pages.get_mut(&id)?.title = title;
+                Some(Change::Titled)
+            }
+            Event::Url { page: id, url } => {
+                self.pages.get_mut(&id)?.url = url;
+                Some(Change::Moved(id))
+            }
+            Event::Loading {
+                page: id,
+                loading,
+                can_go_back,
+                can_go_forward,
+            } => {
+                let page = self.pages.get_mut(&id)?;
+                page.nav = Nav {
+                    loading,
+                    can_go_back,
+                    can_go_forward,
+                };
+                if loading {
+                    page.crashed = false;
+                }
+                Some(Change::Titled)
+            }
+            Event::NewPage { beside, url } => Some(Change::NewPage { beside, url }),
+            Event::Asks {
+                page,
+                id,
+                site,
+                question,
+            } => {
+                self.pages
+                    .get_mut(&page)?
+                    .questions
+                    .push(Asked::new(id, site, question));
+                Some(Change::Asks)
+            }
+            Event::AsksFiles {
+                page,
+                id,
+                site,
+                pick,
+                kinds,
+            } => {
+                self.page(page)?;
+                Some(Change::AsksFiles(Files {
+                    site,
+                    pick,
+                    kinds,
+                    reply: FilesReply {
+                        engine: self.engines,
+                        id,
+                    },
+                }))
+            }
+            Event::AsksMenu { id, at, lines } => Some(Change::AsksMenu(PageMenu { id, at, lines })),
+            Event::Withdrawn { page, question } => {
+                // A window that a page opened can close after the page.
+                if let Some(page) = self.pages.get_mut(&page) {
+                    page.questions.retain(|asked| asked.id != question);
+                }
+                Some(Change::Withdrawn(question))
+            }
+            Event::Download {
+                page,
+                id,
+                name,
+                progress,
+            } => {
+                let downloads = &mut self.pages.get_mut(&page)?.downloads;
+                let new = Download { id, name, progress };
+                if let Some(known) = downloads
+                    .iter_mut()
+                    .find(|known| known.id == id && !known.is_over())
+                {
+                    *known = new;
+                } else {
+                    downloads.retain(|old| !matches!(old.progress, Progress::Saved(_)));
+                    downloads.push(new);
+                }
+                Some(Change::Titled)
+            }
+            Event::Focused(id) => {
+                if self.keyboard != Some(id) {
+                    return None;
+                }
+                for question in mem::take(&mut self.pages.get_mut(&id)?.allowed) {
+                    self.tell(Command::Answer {
+                        question,
+                        answer: Answer::Yes,
+                    });
+                }
+                None
+            }
+            Event::Pressed(page) => Some(Change::Pressed(page)),
+            Event::TabbedOut { page, backward } => Some(Change::TabbedOut { page, backward }),
+            Event::Shortcut(shortcut) => Some(Change::Shortcut(shortcut)),
+            Event::Crashed(id) => {
+                self.pages.get_mut(&id)?.crashed = true;
+                Some(Change::Crashed)
+            }
+            Event::Closed(id) => {
+                self.pages.remove(&id)?;
+                Some(Change::Closed(id))
+            }
+        }
+    }
+
+    fn tell(&mut self, command: Command) {
+        if let Some(running) = &self.engine
+            && running.engine.send(command).is_err()
+        {
+            // It hangs, or has quit already. Its events end now, and `update` starts another.
+            running.engine.kill();
+        }
+    }
+}

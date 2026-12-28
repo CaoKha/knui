@@ -1,0 +1,886 @@
+//! What the window shows and does. The layout says what is open. [`State::sync`] makes the
+//! pages, the terminals and the keyboard follow it.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{env, mem};
+
+use knui_core::{
+    Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View,
+};
+use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
+use rune::{
+    El, FileDialogError, FileDialogOptions, FileDialogResult, TextEdit, Tx, WakeKey, Waker, icon,
+};
+
+use crate::icons;
+use crate::keyboard::Keyboard;
+use crate::look::LOOK;
+use crate::menu::{Choice, Menu, Menus, Offer, Pick as New};
+use crate::page as bar;
+use crate::panel::{self, Panel};
+use crate::sidebar::{Closing, QUESTION, Sidebar};
+use crate::terminal::Terminals;
+use crate::view;
+use crate::web::{Asked, Change, Files, Page, PageMenu, Web, selected};
+
+/// How soon to look again for a page's window, which Rune makes with the first frame that has the page.
+const WINDOW_CHECK: Duration = Duration::from_millis(10);
+/// What a page shows before it has an address.
+pub(crate) const NEW_PAGE: &str = "about:blank";
+
+pub(crate) struct State {
+    pub(crate) core: Core,
+    pub(crate) terminals: Terminals,
+    pub(crate) web: Web,
+    pub(crate) sidebar: Sidebar,
+    pub(crate) panel: Panel,
+    pub(crate) menus: Menus,
+    /// A menu that opens once no mouse button is down, as a page keeps the mouse until then.
+    next_menu: Option<PageMenu>,
+    /// Whether the window has the keyboard. If not, a page would take it from another program.
+    active: bool,
+    /// What last got the keyboard, unless it lost it to nothing.
+    focused: Option<(PaneId, Part)>,
+    /// What the command line asks for, until the layout is there.
+    asked: Vec<Ask>,
+    changes: Vec<Change>,
+    pub(crate) keyboard: Keyboard,
+    typed: Option<Typed>,
+}
+
+/// The address that the user types for a page.
+struct Typed {
+    pane: PaneId,
+    edit: TextEdit,
+}
+
+/// Something to open, unless it is open already.
+pub(crate) enum Ask {
+    Folder(String),
+    Page(String),
+}
+
+#[derive(Clone, Copy)]
+enum Way {
+    Next,
+    Previous,
+}
+
+impl Way {
+    /// The position after or before `at` in a ring of `count`.
+    fn from(self, at: usize, count: usize) -> usize {
+        match self {
+            Self::Next => (at + 1) % count,
+            Self::Previous => (at + count - 1) % count,
+        }
+    }
+}
+
+/// What takes keys in a terminal's pane, or around a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// The terminal or the page.
+    Content,
+    /// The field for the page's address.
+    Address,
+    /// What takes the answer to a question of the page.
+    Answer(QuestionId),
+}
+
+impl Part {
+    /// The key of its element.
+    pub(crate) fn key(self, pane: PaneId) -> String {
+        match self {
+            Self::Content => format!("pane-{}", pane.0),
+            Self::Address => format!("typed-{}", pane.0),
+            Self::Answer(id) => format!("answer-{}-{}", pane.0, id.0),
+        }
+    }
+}
+
+pub(crate) fn page(pane: PaneId) -> PageId {
+    PageId(pane.0)
+}
+
+fn pane(page: PageId) -> PaneId {
+    PaneId(page.0)
+}
+
+/// The command of a terminal with the user's shell.
+const SHELL: Vec<String> = Vec::new();
+
+impl State {
+    pub(crate) fn new(
+        profile: PathBuf,
+        downloads: PathBuf,
+        server: PathBuf,
+        session: BTreeMap<String, String>,
+        asked: Vec<Ask>,
+        wake: Waker,
+    ) -> Self {
+        Self {
+            core: Core::start(server, session, Terminals::palette(), wake.clone()),
+            terminals: Terminals::new(wake.clone()),
+            panel: Panel::default(),
+            menus: Menus::new(wake.clone()),
+            next_menu: None,
+            web: Web::new(profile, downloads, wake),
+            sidebar: Sidebar::default(),
+            active: false,
+            focused: None,
+            asked,
+            changes: Vec::new(),
+            keyboard: Keyboard::default(),
+            typed: None,
+        }
+    }
+
+    pub(crate) fn layout(&self) -> Option<&Layout> {
+        self.core.workspace().map(|workspace| workspace.layout())
+    }
+
+    fn shown_space(&self) -> Option<&Space> {
+        self.layout()?.shown_space()
+    }
+
+    /// The terminal or page that should have the keyboard.
+    fn chosen(&self) -> Option<PaneId> {
+        self.shown_space().map(Space::focused)
+    }
+
+    pub(crate) fn has_panel(&self) -> bool {
+        self.shown_space()
+            .is_some_and(|space| space.panel().is_open())
+    }
+
+    /// Changes the layout, and makes the window follow.
+    pub(crate) fn change(&mut self, tx: &mut Tx, change: impl FnOnce(&mut Layout)) {
+        if let Some(workspace) = self.core.workspace_mut() {
+            change(workspace.change());
+            // Their tabs may be out of sight.
+            if let Some(space) = workspace.layout().shown_space() {
+                tx.scroll_into_view(view::tab_key(space.shown_tab()));
+                if let Some(shown) = space.panel().shown() {
+                    tx.scroll_into_view(panel::tab_key(shown.id()));
+                }
+            }
+            tx.request_poll();
+        }
+    }
+
+    /// Closes the space of a pane, or asks first if that ends a program that the user has not `agreed` to end.
+    pub(crate) fn close_space(&mut self, pane: PaneId, agreed: &[String], tx: &mut Tx) {
+        let Some(workspace) = self.core.workspace() else {
+            return;
+        };
+        let space = workspace.layout().space_of(pane);
+        let programs = space.map_or_else(Vec::new, |space| workspace.at_work(space));
+        if programs.iter().all(|program| agreed.contains(program)) {
+            self.sidebar.closing = None;
+            return self.change(tx, |layout| layout.close_space(pane));
+        }
+        self.sidebar.closing = Some(Closing { pane, programs });
+        tx.scroll_into_view(QUESTION);
+    }
+
+    /// Shows a terminal or a page and gives it the keyboard.
+    pub(crate) fn go(&mut self, pane: PaneId, tx: &mut Tx) {
+        if self.chosen() == Some(pane) {
+            // Perhaps something else in the window had the keyboard.
+            self.focused = None;
+            tx.request_poll();
+        } else {
+            self.change(tx, |layout| layout.focus(pane));
+        }
+    }
+
+    /// The element of a pane got the keyboard, or lost it.
+    pub(crate) fn focus_changed(&mut self, pane: PaneId, focused: bool, tx: &mut Tx) {
+        if focused {
+            // Else it was asked for, and the layout may want something else by now.
+            let by_user =
+                self.focused.replace((pane, Part::Content)) != Some((pane, Part::Content));
+            if by_user && self.chosen() != Some(pane) {
+                self.change(tx, |layout| layout.focus(pane));
+            }
+        } else {
+            self.left(tx);
+        }
+        self.tell_terminals(tx);
+    }
+
+    /// Something lost the keyboard. After a press on what takes no keys, the pane gets it back.
+    pub(crate) fn left(&mut self, tx: &mut Tx) {
+        if self.active && tx.focused().is_none() {
+            self.focused = None;
+            tx.request_poll();
+        }
+    }
+
+    /// The pane whose terminal or page has the keyboard, as far as Rune knows.
+    fn focused_content(&self, tx: &Tx) -> Option<PaneId> {
+        let (pane, part) = self.focused?;
+        (part == Part::Content && tx.focused() == Some(&part.key(pane))).then_some(pane)
+    }
+
+    pub(crate) fn activate(&mut self, active: bool, tx: &mut Tx) {
+        self.active = active;
+        // A press can take the keyboard from a page before it makes the window active.
+        self.left(tx);
+        self.menus.activate(active);
+        self.tell_terminals(tx);
+        // Else another window has the keyboard, perhaps one that a page opened.
+        let focused = self.focused_content(tx).filter(|_| active);
+        self.web.focus(focused.map(page));
+    }
+
+    fn tell_terminals(&mut self, tx: &mut Tx) {
+        let focused = self.focused_content(tx).filter(|_| self.active);
+        self.terminals.focus(focused);
+        tx.request_poll();
+    }
+
+    pub(crate) fn run(&mut self, shortcut: Shortcut, tx: &mut Tx) {
+        if shortcut == Shortcut::NewSpace {
+            return pick_folder(tx);
+        }
+        if shortcut == Shortcut::Panel {
+            return self.toggle_panel(tx);
+        }
+        if let Some(next) = self.next(shortcut) {
+            return self.go(next, tx);
+        }
+        let Some(space) = self.shown_space() else {
+            return;
+        };
+        let (focused, terminal) = (space.focused(), space.shown_tab().focused());
+        match shortcut {
+            Shortcut::NewTerminal => self.change(tx, |layout| {
+                layout.open_tab(terminal, SHELL);
+            }),
+            Shortcut::NewPage => self.open_page(tx),
+            Shortcut::SplitRight => self.split(terminal, Direction::Right, tx),
+            Shortcut::SplitDown => self.split(terminal, Direction::Down, tx),
+            Shortcut::Close => self.change(tx, |layout| layout.close(focused)),
+            Shortcut::Reload => self.reload(focused, tx),
+            Shortcut::Address => self.type_address(focused, tx),
+            Shortcut::NewSpace
+            | Shortcut::Panel
+            | Shortcut::NextPane
+            | Shortcut::PreviousPane
+            | Shortcut::NextTab
+            | Shortcut::PreviousTab
+            | Shortcut::NextSpace
+            | Shortcut::PreviousSpace => {}
+        }
+    }
+
+    /// The terminal or page that a shortcut goes to.
+    fn next(&self, shortcut: Shortcut) -> Option<PaneId> {
+        let layout = self.layout()?;
+        let space = layout.shown_space()?;
+        let (tab, panel) = (space.shown_tab(), space.panel());
+        let beside = |way: Way, ids: Vec<PaneId>| {
+            let at = ids.iter().position(|id| *id == space.focused())?;
+            Some(ids[way.from(at, ids.len())])
+        };
+        let in_sight = |way| {
+            let panes = tab.root().panes().map(|pane| pane.id);
+            let page = panel.shown_page().map(|page| page.id);
+            beside(way, panes.chain(page).collect())
+        };
+        // Those of the panel while its page has the keyboard.
+        let tabs = |way| {
+            if space.focused() == tab.focused() {
+                let tabs = space.tabs().iter().map(|tab| tab.focused());
+                return beside(way, tabs.collect());
+            }
+            let pages = panel.views().iter().map(|View::Page(page)| page.id);
+            beside(way, pages.collect())
+        };
+        let spaces = |way: Way| {
+            let count = layout.spaces().len();
+            Some(layout.spaces()[way.from(layout.shown(), count)].focused())
+        };
+        match shortcut {
+            Shortcut::NextPane => in_sight(Way::Next),
+            Shortcut::PreviousPane => in_sight(Way::Previous),
+            Shortcut::NextTab => tabs(Way::Next),
+            Shortcut::PreviousTab => tabs(Way::Previous),
+            Shortcut::NextSpace => spaces(Way::Next),
+            Shortcut::PreviousSpace => spaces(Way::Previous),
+            Shortcut::NewSpace
+            | Shortcut::NewTerminal
+            | Shortcut::NewPage
+            | Shortcut::SplitRight
+            | Shortcut::SplitDown
+            | Shortcut::Close
+            | Shortcut::Reload
+            | Shortcut::Address
+            | Shortcut::Panel => None,
+        }
+    }
+
+    fn split(&mut self, beside: PaneId, direction: Direction, tx: &mut Tx) {
+        self.change(tx, |layout| {
+            layout.split(beside, direction, SHELL);
+        });
+    }
+
+    /// Opens what the user picked from a menu.
+    pub(crate) fn pick(&mut self, new: New, tx: &mut Tx) {
+        match new {
+            New::Terminal => self.run(Shortcut::NewTerminal, tx),
+            New::Agent(agent) => {
+                let beside = self.shown_space().map(|space| space.shown_tab().focused());
+                if let (Some(beside), Some(command)) = (beside, agent.command()) {
+                    self.change(tx, |layout| {
+                        layout.open_tab(beside, command);
+                    });
+                }
+            }
+            New::Page => self.open_page(tx),
+        }
+    }
+
+    fn open_page(&mut self, tx: &mut Tx) {
+        let mut new = None;
+        self.change(tx, |layout| new = layout.open_page(NEW_PAGE.to_owned()));
+        self.typed = new.map(|pane| Typed {
+            pane,
+            edit: TextEdit::default(),
+        });
+    }
+
+    pub(crate) fn typed_address(&self, pane: PaneId) -> Option<&TextEdit> {
+        let typed = self.typed.as_ref().filter(|typed| typed.pane == pane);
+        typed.map(|typed| &typed.edit)
+    }
+
+    pub(crate) fn address_edit(&mut self) -> Option<&mut TextEdit> {
+        self.typed.as_mut().map(|typed| &mut typed.edit)
+    }
+
+    /// Lets the user type another address for a page.
+    pub(crate) fn type_address(&mut self, pane: PaneId, tx: &mut Tx) {
+        let Some(page) = self.web.page(page(pane)) else {
+            return;
+        };
+        if !self.web.has_engine() {
+            return;
+        }
+        let url = if page.url == NEW_PAGE { "" } else { &page.url };
+        let edit = selected(url);
+        self.typed = Some(Typed { pane, edit });
+        self.go(pane, tx);
+    }
+
+    /// Goes to the typed address.
+    pub(crate) fn visit(&mut self, tx: &mut Tx) {
+        if let Some(Typed { pane, edit }) = self.typed.take() {
+            if !edit.text.trim().is_empty() {
+                self.web.load(page(pane), bar::address(&edit.text));
+            }
+            self.go(pane, tx);
+        }
+    }
+
+    pub(crate) fn leave_address(&mut self, tx: &mut Tx) {
+        if let Some(typed) = self.typed.take() {
+            self.go(typed.pane, tx);
+        }
+    }
+
+    /// The keyboard went elsewhere.
+    pub(crate) fn forget_address(&mut self, pane: PaneId, tx: &mut Tx) {
+        self.typed.take_if(|typed| typed.pane == pane);
+        self.left(tx);
+    }
+
+    pub(crate) fn back(&mut self, pane: PaneId, _: &mut Tx) {
+        self.web.back(page(pane));
+    }
+
+    pub(crate) fn forward(&mut self, pane: PaneId, _: &mut Tx) {
+        self.web.forward(page(pane));
+    }
+
+    pub(crate) fn stop(&mut self, pane: PaneId, _: &mut Tx) {
+        self.web.stop(page(pane));
+    }
+
+    /// Cancels the download that runs, or shows the file of one that is over.
+    pub(crate) fn end_download(&mut self, pane: PaneId, tx: &mut Tx) {
+        if let Some(file) = self.web.end_download(page(pane))
+            && let Err(error) = tx.reveal_path(&file)
+        {
+            eprintln!("knui: can't show {file}: {error}");
+        }
+    }
+
+    pub(crate) fn answer(
+        &mut self,
+        pane: PaneId,
+        id: QuestionId,
+        answer: impl FnOnce(&Asked) -> Answer,
+        tx: &mut Tx,
+    ) {
+        self.web.answer(page(pane), id, answer);
+        self.go(pane, tx);
+    }
+
+    /// Loads a page again, or starts the program of a terminal again after it ended.
+    pub(crate) fn reload(&mut self, pane: PaneId, tx: &mut Tx) {
+        if self.web.page(page(pane)).is_some() {
+            if self.web.has_engine() {
+                self.web.reload(page(pane));
+            } else {
+                self.web.start_engine();
+            }
+        } else if let Some(workspace) = self.core.workspace_mut() {
+            workspace.restart(pane);
+        }
+        tx.request_poll();
+    }
+
+    pub(crate) fn open_folder(&mut self, folder: String, tx: &mut Tx) {
+        self.ask(Ask::Folder(folder), tx);
+    }
+
+    pub(crate) fn ask(&mut self, ask: Ask, tx: &mut Tx) {
+        self.asked.push(ask);
+        tx.request_poll();
+    }
+
+    pub(crate) fn toggle_panel(&mut self, tx: &mut Tx) {
+        self.change(tx, Layout::toggle_panel);
+    }
+
+    /// Opens what was asked for, and shows the first of it.
+    fn open_asked(&mut self, tx: &mut Tx) {
+        let Some(workspace) = self.core.workspace_mut() else {
+            return;
+        };
+        let mut first = None;
+        for ask in mem::take(&mut self.asked) {
+            let layout = workspace.change();
+            let pane = find(layout, &ask).unwrap_or_else(|| open(layout, ask));
+            // The next one belongs beside it.
+            layout.focus(pane);
+            first.get_or_insert(pane);
+        }
+        if let Some(first) = first {
+            self.go(first, tx);
+        }
+    }
+
+    fn react(&mut self, change: Change, tx: &mut Tx) {
+        match change {
+            // The view shows it.
+            Change::Titled | Change::Opened | Change::Crashed | Change::Asks => {}
+            Change::EngineEnded => {
+                self.next_menu = None;
+                if self.menus.question().is_some() {
+                    self.menus.close();
+                }
+                let focused = self.focused_content(tx);
+                if focused.is_some_and(|pane| self.web.page(page(pane)).is_some()) {
+                    // The page's window went with it, but Rune believes that it has the keyboard.
+                    self.focused = None;
+                    tx.blur();
+                }
+                if !self.web.has_engine() {
+                    self.typed = None;
+                }
+            }
+            Change::Moved(page) => {
+                let pane = pane(page);
+                let url = self.web.page(page).map(|page| page.url.clone());
+                let saved = self.layout().and_then(|layout| layout.page(pane));
+                if let (Some(url), Some(saved)) = (url, saved)
+                    && saved.url != url
+                {
+                    self.change(tx, |layout| layout.set_url(pane, url));
+                }
+            }
+            Change::NewPage { beside, url } => self.change(tx, |layout| {
+                layout.open_page_beside(pane(beside), url);
+            }),
+            Change::AsksFiles(files) => pick_files(files, tx),
+            Change::AsksMenu(menu) => {
+                self.close_menu();
+                self.next_menu = Some(menu);
+            }
+            Change::Withdrawn(question) => {
+                self.next_menu.take_if(|menu| menu.id == question);
+                if self.menus.question() == Some(question) {
+                    self.menus.close();
+                }
+                // Its button may have had the keyboard.
+                self.focused
+                    .take_if(|(pane, part)| tx.focused() != Some(&part.key(*pane)));
+            }
+            Change::Closed(page) => {
+                let pane = pane(page);
+                if self
+                    .layout()
+                    .is_some_and(|layout| layout.page(pane).is_some())
+                {
+                    self.change(tx, |layout| layout.close(pane));
+                }
+            }
+            Change::Pressed(page) => {
+                // Rune hears nothing of it if a page still had the mouse as the menu opened.
+                if self.menus.question().is_some() {
+                    self.close_menu();
+                }
+                tx.focus_when_shown(Part::Content.key(pane(page)), false);
+            }
+            Change::TabbedOut { page, backward } => {
+                if let Some(page) = self.web.page(page) {
+                    page.view.tabbed_out(backward);
+                }
+            }
+            Change::Shortcut(shortcut) => {
+                self.run(shortcut, tx);
+                self.follow_focus(true, tx);
+            }
+        }
+    }
+
+    /// Opens a menu under its +, or closes it.
+    pub(crate) fn toggle_menu(&mut self, menu: Menu, button: [f32; 4], scale: f32) {
+        let closed = self.close_menu();
+        if !matches!(closed, Some(Offer::New(closed, _)) if closed == menu) {
+            self.menus.open_under(menu, button, scale);
+        }
+    }
+
+    /// Closes the menu that is open or waits, and tells its page. Returns what was open.
+    fn close_menu(&mut self) -> Option<Offer> {
+        if let Some(waits) = self.next_menu.take() {
+            self.web.answer_menu(waits.id, None);
+        }
+        let closed = self.menus.close();
+        if let Some(Offer::OfPage(question, _)) = &closed {
+            self.web.answer_menu(*question, None);
+        }
+        closed
+    }
+
+    fn open_next_menu(&mut self, tx: &mut Tx) {
+        let Some(menu) = self.next_menu.take() else {
+            return;
+        };
+        let view = self.web.a_window();
+        let pressed = view.map(|view| self.keyboard.is_pressed(view));
+        if let Some(Ok(true)) = pressed {
+            self.next_menu = Some(menu);
+            return tx.wake_after(WINDOW_CHECK);
+        }
+        let question = menu.id;
+        if !self.menus.open_page(menu, tx.scale()) {
+            self.web.answer_menu(question, None);
+        }
+    }
+
+    /// Makes the pages, the terminals and the keyboard follow the layout. Returns whether a terminal
+    /// has to be drawn again.
+    fn sync(&mut self, tx: &mut Tx) -> bool {
+        let Some(workspace) = self.core.workspace() else {
+            return false;
+        };
+        let layout = workspace.layout();
+        for saved in layout.pages() {
+            if self.web.page(page(saved.id)).is_none() {
+                self.web.open(page(saved.id), saved.url.clone());
+            }
+        }
+        self.web.retain(|page| layout.page(pane(page)).is_some());
+        self.terminals.retain(|id| layout.pane(id).is_some());
+
+        let space = layout.shown_space();
+        let shown = space.and_then(|space| space.panel().shown_page());
+        self.web.show_only(shown.map(|shown| page(shown.id)));
+        let panes = space.map(|space| space.shown_tab().root().panes());
+        let terminals = panes.into_iter().flatten();
+        let terminals = terminals.map(|pane| (pane.id, workspace.is_running(pane.id)));
+        let changed = self.terminals.update(terminals, tx);
+
+        self.follow_focus(self.active, tx);
+        changed
+    }
+
+    /// What should have the keyboard.
+    fn wanted_focus(&self) -> Option<(PaneId, Part)> {
+        let pane = self.chosen()?;
+        let question = self.web.page(page(pane)).and_then(Page::question);
+        let part = match question.filter(|asked| asked.is_dialog()) {
+            _ if self.typed_address(pane).is_some() => Part::Address,
+            Some(asked) => Part::Answer(asked.id),
+            None => Part::Content,
+        };
+        Some((pane, part))
+    }
+
+    /// Gives the keyboard to what should have it. `ours` says that this window or a page in it has it:
+    /// Rune would take it for a page even from another program's window.
+    fn follow_focus(&mut self, ours: bool, tx: &mut Tx) {
+        let focused = self.wanted_focus();
+        if focused == self.focused {
+            return;
+        }
+        let is_page = focused.is_some_and(|(pane, part)| {
+            part == Part::Content && self.web.page(page(pane)).is_some()
+        });
+        if is_page && !ours {
+            if self.focused.take().is_some() {
+                // Else Rune picks something when what had the keyboard goes.
+                tx.blur();
+            }
+            return;
+        }
+        if self.keyboard.waits_for_press() {
+            return tx.wake_after(WINDOW_CHECK);
+        }
+        self.focused = focused;
+        if let Some((pane, part)) = focused {
+            tx.focus_when_shown(part.key(pane), false);
+        }
+    }
+
+    /// Keeps the keys from all pages but the one that has the keyboard.
+    fn claim_keys(&mut self, tx: &mut Tx) {
+        let focused = self.focused_content(tx);
+        let of_page = focused.map(page).filter(|page| self.web.takes_keys(*page));
+        if self.web.allow_keyboard(of_page)
+            && self.active
+            && let Some(page) = of_page
+        {
+            // Again, as Rune gave it to no window if the page had none until now.
+            tx.focus_when_shown(Part::Content.key(pane(page)), false);
+        }
+        if let Some(view) = self.web.a_window()
+            && let Err(error) = self.keyboard.claim(of_page.is_none(), view)
+        {
+            eprintln!("knui: keys can go to the page under the pointer: {error}");
+        }
+    }
+
+    fn title(&self) -> &str {
+        self.chosen().map_or("knui", |pane| self.pane_title(pane))
+    }
+
+    pub(crate) fn terminal(&self, pane: PaneId) -> Option<&Terminal> {
+        self.core.workspace()?.terminal(pane)
+    }
+
+    /// What a terminal or a page calls itself.
+    pub(crate) fn pane_title(&self, pane: PaneId) -> &str {
+        if let Some(page) = self.web.page(page(pane)) {
+            return if page.title.is_empty() {
+                &page.url
+            } else {
+                &page.title
+            };
+        }
+        let Some(terminal) = self.terminal(pane) else {
+            return "Terminal";
+        };
+        match &terminal.known.foreground {
+            _ if !terminal.known.title.is_empty() => &terminal.known.title,
+            Some(foreground) => &foreground.name,
+            None => "Terminal",
+        }
+    }
+
+    /// The icon of what runs in a pane.
+    pub(crate) fn pane_icon(&self, pane: PaneId, size: f32) -> El {
+        let (sign, colour) = if self.web.page(page(pane)).is_some() {
+            (&icons::GLOBE, None)
+        } else {
+            let name = self.terminal(pane).and_then(Terminal::program);
+            icons::of_program(name.unwrap_or_default())
+        };
+        icon(sign, size).color(colour.unwrap_or(LOOK.muted))
+    }
+
+    /// Where the program of a pane works, from the home folder if it is in there.
+    pub(crate) fn pane_folder(&self, pane: PaneId) -> String {
+        let runs = self
+            .terminal(pane)
+            .and_then(|terminal| terminal.known.foreground.as_ref());
+        runs.map_or_else(String::new, |runs| shorten(&runs.folder))
+    }
+
+    /// What the agent in a pane does.
+    pub(crate) fn activity(&self, pane: PaneId) -> Option<Activity> {
+        self.terminal(pane)?.activity()
+    }
+
+    /// Keeps up what the sidebar shows that changes by itself. `happened` says that a program may have
+    /// changed a branch. Returns whether it has to be drawn again.
+    fn update_sidebar(&mut self, happened: bool, tx: &mut Tx) -> bool {
+        const TIMES: WakeKey = WakeKey::new(1);
+        const BRANCHES: WakeKey = WakeKey::new(2);
+        let Some(workspace) = self.core.workspace() else {
+            return false;
+        };
+        let folders = workspace.layout().spaces().iter().map(Space::folder);
+        let read = self.sidebar.branches.update(happened, folders);
+        if let Err(pause) = read {
+            tx.wake_after_key(BRANCHES, pause);
+        }
+        let mut panes = workspace.layout().panes();
+        if !panes.any(|pane| self.activity(pane.id).is_some()) {
+            return read == Ok(true);
+        }
+        let (left, passed) = self.sidebar.times();
+        tx.wake_after_key(TIMES, left);
+        passed || read == Ok(true)
+    }
+}
+
+/// A folder, from the home folder if it is in there.
+fn shorten(folder: &Path) -> String {
+    let home = env::home_dir();
+    match home
+        .as_deref()
+        .and_then(|home| folder.strip_prefix(home).ok())
+    {
+        Some(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
+        Some(inside) => format!("~/{}", inside.display()),
+        None => folder.display().to_string(),
+    }
+}
+
+/// The terminal or page that has already what is asked for.
+fn find(layout: &Layout, ask: &Ask) -> Option<PaneId> {
+    match ask {
+        Ask::Folder(folder) => {
+            let space = layout
+                .spaces()
+                .iter()
+                .find(|space| space.folder() == Path::new(folder))?;
+            Some(space.shown_tab().focused())
+        }
+        Ask::Page(asked) => {
+            let is_it = |page: &&SavedPage| page.url == *asked;
+            layout.pages().find(is_it).map(|page| page.id)
+        }
+    }
+}
+
+fn open(layout: &mut Layout, ask: Ask) -> PaneId {
+    match ask {
+        Ask::Folder(folder) => layout.open_space(name(&folder), folder, SHELL),
+        Ask::Page(url) => {
+            if layout.shown_space().is_none() {
+                let home = env::home_dir().and_then(|home| home.to_str().map(str::to_owned));
+                let home = home.unwrap_or_else(|| "/".to_owned());
+                layout.open_space(name(&home), home, SHELL);
+            }
+            layout.open_page(url).expect("a space shows")
+        }
+    }
+}
+
+/// The name of a space for a folder.
+fn name(folder: &str) -> String {
+    let name = Path::new(folder).file_name().and_then(OsStr::to_str);
+    name.unwrap_or(folder).to_owned()
+}
+
+pub(crate) fn pick_folder(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Open a folder as a space".to_owned(),
+        ..FileDialogOptions::default()
+    };
+    tx.open_folder(options, |s: &mut State, folder, tx| match folder {
+        Ok(Some(folder)) => match folder.into_os_string().into_string() {
+            Ok(folder) => s.open_folder(folder, tx),
+            Err(folder) => eprintln!("knui: the name of {} is not text", folder.display()),
+        },
+        Ok(None) => {}
+        Err(error) => eprintln!("knui: no folder dialog: {error}"),
+    });
+}
+
+/// Lets the user pick the files that a page asks for.
+fn pick_files(files: Files, tx: &mut Tx) {
+    let Files {
+        site,
+        pick,
+        kinds,
+        reply,
+    } = files;
+    let kinds = kinds.into_iter().map(|kind| (kind.name, kind.extensions));
+    let mut options = FileDialogOptions {
+        title: format!("Files for {site}"),
+        filters: kinds.collect(),
+        ..FileDialogOptions::default()
+    };
+    let answer = move |s: &mut State, files: Vec<PathBuf>| {
+        // The page can only be told of names that are text.
+        let files = files
+            .into_iter()
+            .filter_map(|file| file.into_os_string().into_string().ok());
+        s.web.answer_files(reply, files.collect());
+    };
+    let one = move |s: &mut State, file: FileDialogResult, _: &mut Tx| {
+        answer(s, picked(file).into_iter().collect());
+    };
+    match pick {
+        Pick::File => tx.open_file(options, one),
+        Pick::Files => tx.open_files(options, move |s: &mut State, files, _| {
+            answer(s, picked(files).unwrap_or_default());
+        }),
+        Pick::Folder => tx.open_folder(options, one),
+        Pick::Save(name) => {
+            options.file_name = Some(name);
+            tx.save_file(options, one);
+        }
+    }
+}
+
+/// What the user picked, if anything.
+fn picked<T>(answer: Result<Option<T>, FileDialogError>) -> Option<T> {
+    answer.unwrap_or_else(|error| {
+        eprintln!("knui: no file dialog: {error}");
+        None
+    })
+}
+
+pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    let mut changed = s.core.update();
+    s.open_asked(tx);
+    match s.menus.update(tx) {
+        Some(Choice::New(new)) => s.pick(new, tx),
+        Some(Choice::OfPage(question, chosen)) => s.web.answer_menu(question, chosen),
+        None => {}
+    }
+    let mut changes = mem::take(&mut s.changes);
+    if s.web.update(&mut changes) {
+        tx.request_poll();
+    }
+    changed |= !changes.is_empty();
+    for change in changes.drain(..) {
+        s.react(change, tx);
+    }
+    s.changes = changes; // Keeps its memory.
+    s.open_next_menu(tx);
+    changed |= s.sync(tx);
+    // Last, as also what a terminal draws can tell of another branch.
+    changed |= s.update_sidebar(changed, tx);
+    s.claim_keys(tx);
+    if s.web.send(|| s.keyboard.waits_for_press()) {
+        tx.wake_after(WINDOW_CHECK);
+    }
+    if changed {
+        tx.set_title(s.title());
+    }
+    changed
+}

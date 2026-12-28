@@ -1,0 +1,156 @@
+//! The app: `knui [<folder> or <address>]...`.
+
+mod boxes;
+mod branches;
+mod engine;
+mod icons;
+mod keyboard;
+mod look;
+mod menu;
+mod page;
+mod panel;
+mod programs;
+mod shell;
+mod sidebar;
+mod terminal;
+mod view;
+mod web;
+
+use std::fs::{DirBuilder, File, TryLockError};
+use std::os::unix::fs::DirBuilderExt;
+use std::sync::Arc;
+use std::{env, fs};
+
+use anyhow::{Context, anyhow, bail, ensure};
+use knui_wire::{Key, Keys, Shortcut};
+use rune::{App, AppSpec, ColorScheme, Ime, KeyEvent, KeyboardDispatch, Titlebar, Tx};
+use url::Url;
+
+use shell::{Ask, State};
+
+/// What programs in terminals need to reach this login's display, sound and keys.
+const SESSION: [&str; 5] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+];
+
+fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
+    let key = match event.key {
+        rune::Key::Command(letter) => Key::Char(letter.to_ascii_uppercase()),
+        rune::Key::PageUp => Key::PageUp,
+        rune::Key::PageDown => Key::PageDown,
+        _ => return None,
+    };
+    let rune::Mods {
+        ctrl, shift, alt, ..
+    } = event.mods;
+    Shortcut::from_keys(Keys {
+        ctrl,
+        shift,
+        alt,
+        key,
+    })
+}
+
+fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let shortcut = shortcut(event);
+    if let Some(shortcut) = shortcut
+        && (shortcut.repeats() || !tx.key_repeat())
+    {
+        s.run(shortcut, tx);
+    }
+    shortcut.is_some()
+}
+
+fn on_ime(s: &mut State, event: &Ime, _: &mut Tx) -> bool {
+    s.terminals.compose(event)
+}
+
+/// What an argument asks for.
+fn ask(argument: String) -> anyhow::Result<Ask> {
+    if argument.contains("://") {
+        // As Chromium writes it, to find it again among the open pages.
+        let url = Url::parse(&argument).with_context(|| format!("can't open {argument}"))?;
+        return Ok(Ask::Page(url.into()));
+    }
+    let folder = fs::canonicalize(&argument).with_context(|| format!("can't open {argument}"))?;
+    ensure!(folder.is_dir(), "{argument} is not a folder");
+    let folder = folder.into_os_string().into_string();
+    let folder = folder.map_err(|_| anyhow!("the name of {argument} is not text"))?;
+    Ok(Ask::Folder(folder))
+}
+
+fn main() -> anyhow::Result<()> {
+    let asked: Vec<Ask> = env::args().skip(1).map(ask).collect::<Result<_, _>>()?;
+    ensure!(
+        env::var_os("DISPLAY").is_some(),
+        "knui needs an X11 display, such as XWayland"
+    );
+    let session = SESSION
+        .iter()
+        .filter_map(|name| Some((name.to_string(), env::var(name).ok()?)))
+        .collect();
+    for wayland in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"] {
+        // Chromium can only put a page in another program's window on X11, so that is what Rune must use.
+        // SAFETY: no other thread has started.
+        unsafe { env::remove_var(wayland) };
+    }
+
+    let downloads = dirs::download_dir()
+        .or_else(|| Some(env::home_dir()?.join("Downloads")))
+        .context("no home folder")?;
+    let folders = rune::dirs::AppDirs::new("knui").context("no home folder")?;
+    let profile = folders.data().join("web");
+    // Private: it holds the logins, encrypted with a key that isn't secret.
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&profile)?;
+    // Two apps would save their layouts over each other. The lock ends with this process.
+    let lock = File::create(folders.data().join("app.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => bail!("knui is open already"),
+        Err(TryLockError::Error(error)) => return Err(error).context("can't lock the data folder"),
+    }
+
+    // Built beside this program.
+    let server = env::current_exe()?.with_file_name("knui-server");
+    let spec = AppSpec {
+        poll: Some(shell::poll),
+        families: ("Inter", look::MONO),
+        ..AppSpec::without_init("knui", (1280.0, 820.0), view::view)
+    };
+    let app = App::new(spec)
+        .titlebar(Titlebar::new(view::TOP).own_frame(true))
+        .color_scheme(ColorScheme::Dark)
+        // Else each key waits for a frame, and a key that is held down goes on after its release.
+        .keyboard_dispatch(KeyboardDispatch::Immediate)
+        .on_key_capture(on_key)
+        .on_ime(on_ime)
+        // Rune then ends the process without dropping anything.
+        .on_quit(|s: &mut State, _| s.core.quit());
+    let handle = app.handle();
+    let at_window = app.handle();
+    programs::prepare();
+    app.on_window(move |window| {
+        let window = window.clone();
+        at_window.update(move |s: &mut State, _| s.menus.bind(window));
+    })
+    .init(move || {
+        State::new(
+            profile,
+            downloads,
+            server,
+            session,
+            asked,
+            Arc::new(move || handle.wake()),
+        )
+    })
+    .run();
+    drop(lock);
+    Ok(())
+}

@@ -1,0 +1,17 @@
+[package]
+name = "knui"
+version = "0.0.1"
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+dirs = "6"
+knui-core.workspace = true
+knui-wire.workspace = true
+rune.workspace = true
+rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+x11-dl = "2"

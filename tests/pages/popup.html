@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Popup</title>
+<input autofocus style="position: absolute; left: 40px; top: 40px; width: 300px; height: 40px; font-size: 20px">
+<script>
+  // Reports what was typed to the page that opened it, as a sign-in does, and closes itself.
+  fetch("/log/" + encodeURIComponent("popup of " + innerWidth + "x" + innerHeight + ", opener " + !!opener));
+  document.querySelector("input").addEventListener("change", e => { opener.postMessage(e.target.value, "*"); close(); });
+</script>

@@ -1,0 +1,424 @@
+//! What the + buttons offer, and a right click in a page. A menu is a window of its own, as a page
+//! would cover it in this one.
+
+use knui_wire::{MenuLine, QuestionId, Shortcut};
+use rune::popup::{
+    PopupActionSender, PopupAnchorRect, PopupDismissReason, PopupGrabPolicy, PopupHost, PopupId,
+    PopupInputKind, PopupNotification, PopupOutcome, PopupPlacement, PopupSpec,
+};
+use rune::{
+    Color, Cx, El, Icon, Key, KeyEvent, Spring, Tx, Waker, WindowHandle, col, el, icon, row, text,
+};
+
+use crate::icons;
+use crate::look::{LOOK, PLAIN, SMALL};
+use crate::programs::{self, Agent};
+use crate::shell::State;
+use crate::view::{LINE, button};
+use crate::web::PageMenu;
+
+const WIDTH: f32 = 220.0;
+const ROW: f32 = 28.0;
+/// The height of a line between rows, with the room around it.
+const SEPARATOR: f32 = 9.0;
+/// Around the rows.
+const EDGE: f32 = 4.0;
+
+/// Which + was pressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Menu {
+    Tabs,
+    Panel,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Pick {
+    Terminal,
+    Agent(&'static Agent),
+    Page,
+}
+
+impl Menu {
+    /// The key of its button.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Tabs => "new-tab",
+            Self::Panel => "new-view",
+        }
+    }
+
+    pub(crate) fn picks(self) -> Vec<Pick> {
+        match self {
+            Self::Tabs => {
+                let agents = programs::agents().map(Pick::Agent);
+                [Pick::Terminal].into_iter().chain(agents).collect()
+            }
+            Self::Panel => vec![Pick::Page],
+        }
+    }
+}
+
+impl Pick {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Terminal => "Terminal",
+            Self::Agent(agent) => agent.name,
+            Self::Page => "Web page",
+        }
+    }
+
+    pub(crate) fn icon(self) -> (&'static Icon, Option<Color>) {
+        match self {
+            Self::Terminal => (&icons::TERMINAL, None),
+            Self::Agent(agent) => icons::of_program(agent.program),
+            Self::Page => (&icons::GLOBE, None),
+        }
+    }
+
+    /// The keys that do the same.
+    fn keys(self) -> Option<(Shortcut, &'static str)> {
+        match self {
+            Self::Terminal => Some((Shortcut::NewTerminal, "Ctrl+Shift+T")),
+            Self::Page => Some((Shortcut::NewPage, "Ctrl+Shift+B")),
+            Self::Agent(_) => None,
+        }
+    }
+}
+
+/// The + that opens a menu.
+pub(crate) fn plus(menu: Menu, label: &str) -> El {
+    let press = move |_: &mut State, tx: &mut Tx| {
+        // Rune does not tell the scale to what reads the layout.
+        let scale = tx.scale();
+        tx.read_layout(menu.key(), move |s: &mut State, button, tx| {
+            if let Some(button) = button {
+                s.toggle_menu(menu, button, scale);
+            }
+            tx.request_poll();
+        });
+    };
+    button(&icons::PLUS, label, press).key(menu.key())
+}
+
+/// The menu that is open, if any.
+pub(crate) struct Menus {
+    windows: PopupHost,
+    open: Option<Open>,
+}
+
+struct Open {
+    window: PopupId,
+    menu: Offer,
+}
+
+/// What a menu offers.
+pub(crate) enum Offer {
+    /// Under a +.
+    New(Menu, Vec<Pick>),
+    /// What a page waits for, with Chromium's number for each row that can be chosen.
+    OfPage(QuestionId, Vec<Option<i32>>),
+}
+
+pub(crate) enum Choice {
+    New(Pick),
+    /// None if the menu closed without one.
+    OfPage(QuestionId, Option<i32>),
+}
+
+impl Offer {
+    /// The choice in a row, or that there was none.
+    pub(crate) fn choice(&self, row: Option<usize>) -> Option<Choice> {
+        match self {
+            Self::New(_, picks) => Some(Choice::New(*picks.get(row?)?)),
+            Self::OfPage(question, ids) => {
+                let chosen = row.and_then(|row| *ids.get(row)?);
+                Some(Choice::OfPage(*question, chosen))
+            }
+        }
+    }
+}
+
+impl Menus {
+    pub(crate) fn new(wake: Waker) -> Self {
+        let mut windows = PopupHost::new();
+        windows.set_waker(move || wake());
+        Self {
+            windows,
+            open: None,
+        }
+    }
+
+    /// Where the menus belong.
+    pub(crate) fn bind(&mut self, window: WindowHandle) {
+        self.windows.bind_window(window);
+    }
+
+    /// Opens a menu under its button.
+    pub(crate) fn open_under(&mut self, menu: Menu, [x, y, width, height]: [f32; 4], scale: f32) {
+        let left = match menu {
+            // It is at the end of its bar, so the menu ends where it does.
+            Menu::Tabs => x + width - WIDTH,
+            Menu::Panel => x,
+        };
+        let button = PopupAnchorRect::new(left, y, WIDTH, height);
+        let place = |size| PopupPlacement::below(button, size, EDGE);
+        let picks = menu.picks();
+        let rows = picks.iter().map(|pick| Row::of_pick(*pick)).collect();
+        self.open(Offer::New(menu, picks), rows, place, scale);
+    }
+
+    /// Opens the menu of a page. Returns whether it is there.
+    pub(crate) fn open_page(&mut self, menu: PageMenu, scale: f32) -> bool {
+        let (x, y) = (menu.at.0 as f32, menu.at.1 as f32);
+        // A window that a page opened can be left of this one, where Rune takes no place. Else it has to
+        // know the place, as the menu goes on the monitor that has it.
+        let place = |size| {
+            PopupPlacement::at_point(x.max(0.0), y.max(0.0), size).offset(x.min(0.0), y.min(0.0))
+        };
+        let (ids, rows) = menu.lines.into_iter().map(Row::of_page).unzip();
+        self.open(Offer::OfPage(menu.id, ids), rows, place, scale)
+    }
+
+    /// `scale` is that of the window.
+    fn open(
+        &mut self,
+        menu: Offer,
+        rows: Vec<Row>,
+        place: impl FnOnce((f32, f32)) -> PopupPlacement,
+        scale: f32,
+    ) -> bool {
+        self.windows.set_scale_factor(scale);
+        let height: f32 = rows.iter().map(Row::height).sum();
+        let place = place((WIDTH, height + 2.0 * (EDGE + LINE)));
+        // Rune only takes the keyboard for a press that it knows of. X11 has no number for one.
+        let press = self
+            .windows
+            .record_input_serial(0, 0, PopupInputKind::Pointer);
+        let window = PopupSpec::new(place)
+            .grab(PopupGrabPolicy::PreferGrab)
+            .trigger_serial(press);
+        let rows = |sender| Rows {
+            rows,
+            lit: None,
+            sender,
+        };
+        match self.windows.open_stateful(&window, rows, view) {
+            PopupOutcome::Native(handle) => {
+                let window = handle.id();
+                self.open = Some(Open { window, menu });
+                true
+            }
+            PopupOutcome::FallbackInWindow(reason) => {
+                eprintln!("knui: no menu: {reason:?}");
+                false
+            }
+        }
+    }
+
+    /// Closes the menu that is open, and returns what it offered.
+    pub(crate) fn close(&mut self) -> Option<Offer> {
+        let open = self.open.take()?;
+        let reason = PopupDismissReason::Programmatic;
+        self.windows.dismiss(open.window, reason);
+        Some(open.menu)
+    }
+
+    /// The question of the page whose menu is open.
+    pub(crate) fn question(&self) -> Option<QuestionId> {
+        match self.open.as_ref()?.menu {
+            Offer::OfPage(question, _) => Some(question),
+            Offer::New(..) => None,
+        }
+    }
+
+    /// The window got the keyboard, or lost it.
+    pub(crate) fn activate(&mut self, active: bool) {
+        self.windows.handle_parent_focus_changed(active);
+    }
+
+    /// What the user chose, if anything.
+    pub(crate) fn update(&mut self, tx: &mut Tx) -> Option<Choice> {
+        let news = self.windows.poll_events();
+        let picked = self.windows.drain_actions();
+        self.windows.schedule_retry_wake(tx);
+        let window = self.open.as_ref()?.window;
+        let picked = picked.iter().find(|action| action.popup_id() == window);
+        let picked = picked.and_then(|action| action.id().parse().ok());
+        let closed = news.iter().any(|news| match news {
+            PopupNotification::Dismissed { id, .. }
+            | PopupNotification::FallbackRequired { id, .. } => *id == window,
+            _ => false,
+        });
+        if !closed && picked.is_none() {
+            return None;
+        }
+        self.open.take()?.menu.choice(picked)
+    }
+}
+
+/// A row of a menu.
+enum Row {
+    Separator,
+    Choice {
+        icon: Option<(&'static Icon, Option<Color>)>,
+        name: String,
+        /// The keys that do the same.
+        keys: Option<(Shortcut, &'static str)>,
+        usable: bool,
+    },
+}
+
+impl Row {
+    fn of_pick(pick: Pick) -> Self {
+        Self::Choice {
+            icon: Some(pick.icon()),
+            name: pick.name().to_owned(),
+            keys: pick.keys(),
+            usable: true,
+        }
+    }
+
+    /// With Chromium's number for it.
+    fn of_page(line: MenuLine) -> (Option<i32>, Self) {
+        match line {
+            MenuLine::Separator => (None, Self::Separator),
+            MenuLine::Choice { id, name, usable } => {
+                let row = Self::Choice {
+                    icon: None,
+                    name,
+                    keys: None,
+                    usable,
+                };
+                (Some(id), row)
+            }
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match self {
+            Self::Separator => SEPARATOR,
+            Self::Choice { .. } => ROW,
+        }
+    }
+
+    fn is_usable(&self) -> bool {
+        matches!(self, Self::Choice { usable: true, .. })
+    }
+}
+
+/// What a menu's window knows.
+struct Rows {
+    rows: Vec<Row>,
+    /// The row under the pointer, or chosen with the keys.
+    lit: Option<usize>,
+    /// Says which row was picked.
+    sender: PopupActionSender,
+}
+
+impl Rows {
+    fn pick(&mut self, at: usize, tx: &mut Tx) {
+        self.sender.emit_and_dismiss(at.to_string(), tx);
+    }
+
+    fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let mut usable = (0..self.rows.len()).filter(|at| self.rows[*at].is_usable());
+        match &event.key {
+            Key::Down => {
+                let first = usable.clone().next();
+                self.lit = usable.find(|at| Some(*at) > self.lit).or(first);
+            }
+            Key::Up => {
+                let last = usable.clone().next_back();
+                let above = |at: &usize| self.lit.is_some_and(|lit| *at < lit);
+                self.lit = usable.rfind(above).or(last);
+            }
+            Key::Enter => {
+                if let Some(at) = self.lit {
+                    self.pick(at, tx);
+                }
+            }
+            _ => {
+                let Some(shortcut) = crate::shortcut(event) else {
+                    return false;
+                };
+                let does = |row: &Row| match row {
+                    Row::Choice { keys, .. } => keys.is_some_and(|(keys, _)| keys == shortcut),
+                    Row::Separator => false,
+                };
+                if let Some(at) = self.rows.iter().position(does) {
+                    self.pick(at, tx);
+                }
+            }
+        }
+        true
+    }
+}
+
+fn view(rows: &Rows, _: &mut Cx<Rows>) -> El {
+    let look = &*LOOK;
+    let lines = rows.rows.iter().enumerate();
+    col()
+        .key("menu")
+        .w_full()
+        .h_full()
+        .padding(EDGE)
+        .radius(8.0)
+        .fill(look.raised)
+        .border(LINE, look.border)
+        .focusable(true)
+        .no_focus_ring()
+        .autofocus()
+        .on_key(Rows::key)
+        .children(lines.map(|(at, row)| line(at, row, rows.lit == Some(at))))
+}
+
+fn line(at: usize, shown: &Row, lit: bool) -> El {
+    let look = &*LOOK;
+    let Row::Choice {
+        icon,
+        name,
+        keys,
+        usable,
+    } = shown
+    else {
+        let line = el().w_full().h(LINE).fill(look.on());
+        return col().w_full().py((SEPARATOR - LINE) / 2.0).child(line);
+    };
+    let line = row()
+        .key(format!("line-{at}"))
+        .w_full()
+        .h(ROW)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(4.0)
+        // Time stands still in a menu's window, so a light that fades in would never show.
+        .motion(Spring::NONE)
+        .children(icon.map(|icon| sign(icon, 14.0)))
+        .child(
+            text(name.clone())
+                .font(PLAIN)
+                .color(look.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .children(keys.map(|(_, keys)| text(keys).font(SMALL).color(look.dim)));
+    if !usable {
+        return line.opacity(0.4);
+    }
+    let line = line
+        .on_hover_change(move |rows: &mut Rows, over, _| {
+            if over {
+                rows.lit = Some(at);
+            } else {
+                rows.lit.take_if(|lit| *lit == at);
+            }
+        })
+        .on_press(move |rows: &mut Rows, tx: &mut Tx| rows.pick(at, tx));
+    if lit { line.fill(look.on()) } else { line }
+}
+
+pub(crate) fn sign((sign, colour): (&'static Icon, Option<Color>), size: f32) -> El {
+    icon(sign, size).color(colour.unwrap_or(LOOK.muted))
+}

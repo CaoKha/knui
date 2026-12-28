@@ -1,0 +1,1619 @@
+"""Drives the app on a private, invisible 3840x2160 GNOME display. Start it with run.sh."""
+import contextlib, fcntl, json, os, pathlib, random, shutil, signal, socket, statistics, subprocess, sys, threading, time
+
+import gi
+gi.require_version("Gio", "2.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib
+
+K = pathlib.Path(__file__).resolve().parent.parent
+OUT = K / ".local/results"
+OUT.mkdir(parents=True, exist_ok=True)
+SCENARIO, STAMP, PORT = sys.argv[1], time.strftime("%H%M%S"), 18473
+# Whether the screen scales by 1.25.
+SCALED = SCENARIO in ("scaled", "windows")
+# Only the last run of each scenario stays: the screenshots are big.
+for old in OUT.glob(f"{SCENARIO}-[0-9]*"):
+    old.unlink()
+SITE = f"http://127.0.0.1:{PORT}"
+APP = K / "target/release/knui"
+FLOOR_MB = 8000
+children = []
+
+
+def start(name, *cmd, **env):
+    """Starts a program with its output in a log."""
+    log = OUT / f"{SCENARIO}-{STAMP}-{name}{len(children)}.log"
+    with open(log, "w") as out:
+        # A process group of its own, as a program started in a terminal has.
+        child = subprocess.Popen(cmd, stdout=out, stderr=out, env={**os.environ, **env}, process_group=0)
+    child.log = log
+    children.append(child)
+    return child
+
+
+def stop_all():
+    # It outlives the app, as it should, and would keep this run from ending.
+    for pid, _ in test_processes("knui-server"):
+        os.kill(pid, signal.SIGKILL)
+    for child in reversed(children):
+        if child.poll() is None:
+            child.terminate()
+    for child in reversed(children):
+        try:
+            child.wait(3)
+        except subprocess.TimeoutExpired:
+            child.kill()  # gnome-shell can spin when it is asked to end.
+
+
+def available_mb():
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemAvailable"):
+            return int(line.split()[1]) // 1024
+
+
+def guard():
+    """Ends the run when the machine gets short of memory."""
+    while True:
+        if available_mb() < FLOOR_MB:
+            print(f"STOPPED: under {FLOOR_MB} MB free", flush=True)
+            stop_all()
+            os._exit(3)
+        time.sleep(0.5)
+
+
+def test_processes(*names):
+    """Processes of this run, which are in a cgroup of its own: (pid, name). Those of the app and the engine if no names are given."""
+    scope = open("/proc/self/cgroup").read().strip().split("::")[1]
+    found = []
+    for pid in open(f"/sys/fs/cgroup{scope}/cgroup.procs").read().split():
+        try:
+            name = pathlib.Path(os.readlink(f"/proc/{pid}/exe")).name
+        except OSError:
+            continue
+        if name in (names or ("knui", "knui-web")):
+            found.append((int(pid), name))
+    return found
+
+
+def arguments(pid):
+    try:
+        return open(f"/proc/{pid}/cmdline").read().replace("\0", " ").split(" ")  # Chromium joins some with spaces.
+    except OSError:
+        return [""]
+
+
+def memory_mb(*names):
+    """Memory of the app and engine, or of others, shared pages counted once (PSS)."""
+    total = 0
+    for pid, _ in test_processes(*names):
+        try:
+            total += next(int(l.split()[1]) for l in open(f"/proc/{pid}/smaps_rollup") if l.startswith("Pss:"))
+        except (OSError, StopIteration):
+            pass
+    return total // 1024
+
+
+def memory_parts():
+    """Unshared memory in MB of each process, by its role."""
+    parts = []
+    for pid, name in test_processes():
+        try:
+            rollup = open(f"/proc/{pid}/smaps_rollup").read().splitlines()
+        except OSError:
+            continue
+        role = next((a.removeprefix("--type=") for a in arguments(pid) if a.startswith("--type=")), name)
+        parts.append(f"{role} {sum(int(l.split()[1]) for l in rollup if l.startswith('Private_')) // 1024}")
+    return ", ".join(sorted(parts))
+
+
+class Input:
+    """One pointer and keyboard session, kept open for the whole run."""
+
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        rd, sc = "org.gnome.Mutter.RemoteDesktop", "org.gnome.Mutter.ScreenCast"
+        self.path = self.call(rd, "/org/gnome/Mutter/RemoteDesktop", rd, "CreateSession")[0]
+        session = self.call(rd, self.path, "org.freedesktop.DBus.Properties", "Get", "(ss)", rd + ".Session", "SessionId")[0]
+        cast = self.call(sc, "/org/gnome/Mutter/ScreenCast", sc, "CreateSession", "(a{sv})", {"remote-desktop-session-id": GLib.Variant("s", session)})[0]
+        self.stream = self.call(sc, cast, sc + ".Session", "RecordMonitor", "(sa{sv})", "Meta-0", {})[0]
+        self.send("Start")
+
+    def call(self, name, path, iface, method, sig=None, *args):
+        return self.bus.call_sync(name, path, iface, method, GLib.Variant(sig, args) if sig else None, None, 0, 5000, None).unpack()
+
+    def send(self, method, sig=None, *args):
+        self.call("org.gnome.Mutter.RemoteDesktop", self.path, "org.gnome.Mutter.RemoteDesktop.Session", method, sig, *args)
+
+    def move(self, x, y):
+        self.send("NotifyPointerMotionAbsolute", "(sdd)", self.stream, x, y)
+
+    def click(self, button=0x110):
+        for down in (True, False):
+            self.send("NotifyPointerButton", "(ib)", button, down)
+            time.sleep(0.05)
+
+    def notch(self, steps=1):
+        self.send("NotifyPointerAxisDiscrete", "(ui)", 0, steps)
+
+    def scroll(self, dy):
+        self.send("NotifyPointerAxis", "(ddu)", 0.0, dy, 0)
+
+    def key(self, *syms):
+        for sym in syms:
+            self.send("NotifyKeyboardKeysym", "(ub)", sym, True)
+        for sym in reversed(syms):
+            self.send("NotifyKeyboardKeysym", "(ub)", sym, False)
+        time.sleep(0.03)
+
+    @contextlib.contextmanager
+    def held(self, sym):
+        self.send("NotifyKeyboardKeysym", "(ub)", sym, True)
+        time.sleep(0.05)
+        yield
+        self.send("NotifyKeyboardKeysym", "(ub)", sym, False)
+
+    def type(self, text):
+        for ch in text:
+            self.key(ord(ch))
+
+
+def screenshot(name):
+    path = str(OUT / f"{SCENARIO}-{STAMP}-{name}.png")
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    bus.call_sync("org.gnome.Shell", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot",
+                  GLib.Variant("(bbs)", (False, False, path)), None, 0, 5000, None)
+    print("screenshot", path, flush=True)
+
+
+def wait_for(what, check, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            if check():
+                return
+        except (GLib.Error, OSError):
+            pass
+        time.sleep(0.1)
+    with contextlib.suppress(GLib.Error):
+        screenshot("failed")
+    raise SystemExit(f"FAILED: no {what} after {timeout} s")
+
+
+def open_app(url, title):
+    """Starts the app and waits until its window has the page's title."""
+    app = start("app", str(APP), url)
+
+    def showing():
+        if app.poll() is not None or not engine_runs():
+            said = app.log.read_text()
+            if app.poll() is not None or "the web engine quit" in said:
+                raise SystemExit("FAILED: " + said[-2000:])
+        return shell_eval("global.display.focus_window?.title") == title
+    wait_for(f"window titled {title}", showing, 20)
+    return app
+
+
+def kill(app):
+    """Ends the app as a crash would, and waits only until its window is off the screen."""
+    app.kill()
+    wait_for("closed window", lambda: not shell_eval("global.display.focus_window?.title"), 5)
+
+
+def spread(values):
+    values = sorted(values)
+    p95 = values[min(len(values) - 1, int(len(values) * 0.95))]
+    return f"median {statistics.median(values):.1f}, p95 {p95:.1f}, max {values[-1]:.1f} (n={len(values)})"
+
+
+def check(what, ok):
+    print(("PASS: " if ok else "FAILED: ") + what, flush=True)
+    if not ok:
+        raise SystemExit(1)
+
+
+# The app's own measures: its top with the tabs, its sidebar, the gap around panes, a terminal's name and a page's bar.
+TOP, SIDEBAR, GAP, HEAD, BAR = 40, 256, 8, 28, 36
+# The panel, the least that it leaves to the panes, and the room for the window's own buttons.
+PANEL, WORK, BUTTONS = 540, 360, 111
+# A letter of a terminal in this run, which has no fonts of its own.
+CELL = 7, 16
+
+
+def page_corner():
+    """Where the page in the panel starts on screen: below its bar."""
+    left, top, _, _ = window()
+    return left + panel_side() + 1 + GAP, top + TOP + BAR
+
+
+def panel_side():
+    """Where the panel starts in the window, unless its side was moved."""
+    _, _, width, _ = window()
+    return width - PANEL
+
+
+def widen(pointer):
+    """Makes the panel as wide as it gets."""
+    left, top, width, _ = window()
+    x, y = left + panel_side() - 4, top + 300
+    # GNOME makes the virtual mouse at the first move, and loses a press that follows too soon.
+    pointer.move(x, y - 1)
+    time.sleep(1)
+    drag(pointer, x, y, SIDEBAR + WORK - panel_side())
+
+
+def plus(left, right):
+    """The + that is the last thing between these places at the top of the window."""
+    _, top, _, _ = window()
+    row = picture(left, top + TOP // 2, right - left, 1)
+    pixels = [tuple(row.get_pixels()[x * row.get_n_channels():][:3]) for x in range(row.get_width())]
+    return left + max(x for x, pixel in enumerate(pixels) if pixel != pixels[-1]) - 4, top + TOP // 2
+
+
+def pane_corner():
+    """Where the pane of a tab starts on screen: below the app's top, right of its sidebar."""
+    left, top, _, _ = window()
+    return left + SIDEBAR + GAP, top + TOP
+
+
+def window():
+    """Where the app draws on screen, and its size."""
+    return list(map(int, shell_eval("""(w => (r => [r.x, r.y, r.width, r.height].join(' '))(w.frame_rect_to_client_rect(w.get_frame_rect())))(global.display.focus_window)""").split()))
+
+
+def right_side():
+    """Where the panes end without a panel, or the page in it."""
+    left, _, width, _ = window()
+    return left + width - GAP
+
+
+def count_updates():
+    """Has the compositor note each refresh that shows new content of the app's window."""
+    shell_eval("""(() => { const k = global._updates = {fresh: false, times: []};
+      global.display.focus_window.get_compositor_private().connect('damaged', () => { k.fresh = true; });
+      global.stage.connect('before-paint', () => {
+        if (k.fresh) k.times.push(imports.gi.GLib.get_monotonic_time());
+        k.fresh = false; }); })()""")
+
+
+def updates():
+    """When those refreshes were, in microseconds, since the last call."""
+    return [int(t) for t in shell_eval("global._updates.times.splice(0).join(' ')").split()]
+
+
+def scroll_speed(pointer):
+    count_updates()
+    time.sleep(1)
+    updates()
+    time.sleep(2)
+    check("a still page causes no window updates", not updates())
+    waits = []
+    for i in range(40):
+        updates()
+        at = time.monotonic_ns() / 1000
+        pointer.notch(1 if i % 10 < 5 else -1)
+        time.sleep(random.uniform(0.35, 0.45))
+        waits += [(t - at) / 1000 for t in updates()[:1]]
+    check(f"{len(waits)} of 40 wheel steps update the window, ms: {spread(waits)}",
+          len(waits) == 40 and statistics.quantiles(waits, n=20)[-1] < 50)
+    time.sleep(1)
+    smooth(pointer)
+
+
+def smooth(pointer, speed=12):
+    updates()
+    scroll_for(pointer, 20, speed=speed)
+    times = updates()
+    gaps = [(b - a) / 1000 for a, b in zip(times, times[1:])]
+    fps, on_time = len(gaps) / ((times[-1] - times[0]) / 1e6), 100 * sum(g < 25 for g in gaps) / len(gaps)
+    print(f"gaps ms: {spread(gaps)}; memory MB: {memory_mb()}")
+    check(f"scrolls at {fps:.1f} fps, {on_time:.1f}% of gaps under 25 ms", fps >= 59 and on_time >= 95)
+
+
+def scroll_for(pointer, seconds, watch=None, speed=12):
+    """Even wheel movement at 125 Hz, turning round every 10 s."""
+    begin, step = time.time(), 0
+    while (now := time.time()) - begin < seconds:
+        pointer.scroll(speed if int(now - begin) // 10 % 2 == 0 else -speed)
+        step += 1
+        if watch and step % 1250 == 0:
+            watch(now - begin)
+        time.sleep(max(0, begin + step * 0.008 - time.time()))
+    return begin, time.time()
+
+
+def forked(*flags):
+    """Processes that Chromium forked from its helper (zygote) with or without a sandbox. They keep its arguments."""
+    parents = {}
+    for pid, _ in test_processes():
+        try:
+            parents[pid] = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+        except OSError:
+            continue
+    helpers = {pid for pid in parents if "--type=zygote" in arguments(pid) and flags == tuple(a for a in arguments(pid) if a == "--no-zygote-sandbox")}
+    return [pid for pid in helpers - set(parents.values()) if parents[pid] in helpers]
+
+
+def page_processes():
+    return forked()
+
+
+def graphics_process():
+    return forked("--no-zygote-sandbox")
+
+
+def sandbox():
+    """Every page process must be out of the app's process namespace and have a system call filter."""
+    pages = page_processes()
+    for pid in pages:
+        status = dict(line.split(":", 1) for line in open(f"/proc/{pid}/status"))
+        namespaces, filtered = len(status["NSpid"].split()), status["Seccomp"].strip() == "2"
+        print(f"page process {pid}: {namespaces} process namespaces, system call filter {'on' if filtered else 'off'}")
+        if namespaces < 2 or not filtered:
+            raise SystemExit("FAILED: a page process isn't sandboxed")
+    if not pages:
+        raise SystemExit("FAILED: no page process")
+    print("PASS: page processes are sandboxed", flush=True)
+
+
+def refusal(url):
+    """The engine must refuse to run where the kernel gives it no sandbox: outside the AppArmor profile's folder."""
+    folder = K / ".local/r/unprofiled"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    files = [p for p in APP.parent.iterdir() if p.is_file() or p.name == "locales"]
+    subprocess.run(["cp", "-rl", *files, folder], check=True)
+    app = start("unprofiled", str(folder / "knui"), url)
+    wait_for("engine to refuse", lambda: "the web engine quit" in app.log.read_text(), 10)
+    said = app.log.read_text()
+    engines = [name for _, name in test_processes() if name == "knui-web"]
+    check("without a sandbox the engine refuses to run", "sandbox" in said and not engines and app.poll() is None)
+
+
+def engine_runs():
+    return any(name == "knui-web" for _, name in test_processes())
+
+
+def gone(how):
+    """Every process of the app must end within a second."""
+    begin = time.time()
+    while (left := test_processes()) and time.time() - begin < 5:
+        time.sleep(0.02)
+    check(f"{len(left)} processes left {time.time() - begin:.2f} s after {how}", time.time() - begin < 1)
+
+
+def engine_cpu(seconds=3):
+    """CPU use of all engine processes, in percent of one core."""
+    def ticks():
+        total = 0
+        for pid, name in test_processes():
+            if name == "knui-web":
+                fields = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+                total += int(fields[11]) + int(fields[12])
+        return total
+    begin = ticks()
+    time.sleep(seconds)
+    return (ticks() - begin) / os.sysconf("SC_CLK_TCK") / seconds * 100
+
+
+def engine_process():
+    return next(pid for pid, name in test_processes() if name == "knui-web" and not any(a.startswith("--type=") for a in arguments(pid)))
+
+
+def titled(title, timeout=10):
+    wait_for(f"window titled {title}", lambda: shell_eval("global.display.focus_window?.title") == title, timeout)
+
+
+def pages(pointer, site):
+    """Several pages: hidden ones, the keyboard, shortcuts, the wheel, crashes and closing."""
+    NEXT, PREVIOUS = 0xFF56, 0xFF55
+    app = start("app", str(APP), *(f"{SITE}/page/{name}" for name in ("still", "busy", "other", "titles", "brief")))
+    titled("still", 20)
+    check("only the shown page is loaded", not any(line.startswith("loaded busy") for line in site.read_text().splitlines()))
+    pointer.key(SHIFT)
+    time.sleep(3)
+    alone = engine_cpu(5)  # Its caret blinks.
+    pointer.key(CTRL, NEXT)
+    titled("busy")
+    check("a shortcut pressed in a page switches tabs", True)
+    time.sleep(1)
+    drawing = engine_cpu()
+    pointer.key(CTRL, PREVIOUS)
+    titled("still")
+    time.sleep(1)
+    hidden = engine_cpu(5)
+    check(f"a page that needs {drawing:.0f}% CPU adds none when hidden: {hidden:.1f}%, and {alone:.1f}% before it was opened",
+          drawing > 10 and hidden < alone + 1)
+
+    def typed(name):
+        return next((line.split()[2] for line in reversed(site.read_text().splitlines()) if line.startswith(f"typed {name} ")), "")
+    left, top = page_corner()
+    pointer.move(left + 200, top + 300)
+    pointer.move(left + 200, top + 301)
+    pointer.type("a")
+    wait_for("typing without a click", lambda: typed("still") == "a", 5)
+    pointer.key(CTRL, NEXT)
+    titled("busy")
+    pointer.key(CTRL, PREVIOUS)
+    titled("still")
+    pointer.type("b")
+    wait_for("typing after switching tabs", lambda: typed("still") == "ab", 5)
+    other = start("other", "zenity", "--info", "--text=other")
+    wait_for("other window", lambda: shell_eval("global.display.focus_window?.title") != "still", 10)
+    time.sleep(1)
+    other.terminate()
+    titled("still")
+    pointer.type("c")
+    wait_for("typing after switching windows", lambda: typed("still") == "abc", 5)
+    check("the page keeps the keyboard", True)
+
+    def wheel(notches=1, name="still"):
+        """What each notch did in the page."""
+        turned = []
+        for _ in range(notches):
+            before = len(site.read_text().splitlines())
+            pointer.notch()
+            time.sleep(0.5)
+            turned.append([" ".join(line.split()[2:]) for line in site.read_text().splitlines()[before:] if line.startswith(f"wheel {name} ")])
+        return turned
+    wheel()
+    steps = []
+    for _ in range(3):
+        pointer.move(left + 200, top - 10)
+        time.sleep(0.2)
+        pointer.move(left + 200, top + 300)
+        time.sleep(0.2)
+        steps += wheel(2)
+        pointer.click()
+        time.sleep(0.2)
+        steps += wheel(1)
+        pointer.move(left + 200, top + 301)  # The next step comes from another device than this.
+        pointer.move(left + 200, top + 300)
+        time.sleep(0.2)
+        steps += wheel(1)
+    sideways = []
+    for _ in range(2):
+        pointer.move(left + 200, top - 10)
+        time.sleep(0.2)
+        pointer.move(left + 200, top + 300)
+        time.sleep(0.2)
+        with pointer.held(SHIFT):
+            sideways += wheel(2)
+    check(f"so does each with Shift: {sideways}",
+          len({tuple(step) for step in sideways}) == 1 and len(sideways[0]) == 1 and sideways[0][0].endswith("true"))
+    check(f"each notch scrolls once and equally far, also after the pointer returns: {steps}",
+          len({tuple(step) for step in steps}) == 1 and len(steps[0]) == 1)
+
+    gpu = graphics_process()
+    pointer.key(CTRL, NEXT)
+    titled("busy")
+    pointer.key(CTRL, SHIFT, ord("w"))
+    titled("other")
+    time.sleep(1)
+    check("closing a page leaves the graphics process alone", len(gpu) == 1 and graphics_process() == gpu)
+
+    def loads(name):
+        return site.read_text().splitlines().count(f"loaded {name}")
+
+    def comes_back(name, how):
+        """The page loads again and has the keyboard, without a click."""
+        before = loads(name)
+        how()
+        wait_for(f"{name} again", lambda: loads(name) > before, 10)
+        titled(name)
+        # The new page is there now, but has the keyboard only once the window has seen it.
+        time.sleep(0.5)
+        pointer.type("d")
+        wait_for(f"typing in {name} after it came back", lambda: typed(name) == "d", 5)
+
+    reload = lambda: pointer.key(CTRL, SHIFT, ord("r"))
+    killed = page_processes()
+    for pid in killed:
+        os.kill(pid, signal.SIGKILL)
+    wait_for("end of the page processes", lambda: not set(killed) & set(page_processes()), 5)
+    time.sleep(1)
+    screenshot("crashed")
+    check("pages whose processes die take nothing else with them", len(killed) >= 2 and app.poll() is None and engine_runs())
+    comes_back("other", reload)
+    pointer.key(CTRL, PREVIOUS)
+    titled("still")
+    comes_back("still", reload)
+    check("crashed pages come back with a reload, also one that was hidden", True)
+
+    pointer.key(CTRL, PREVIOUS)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    titled("titles")
+    time.sleep(1)
+    check("a page closed while it opens is gone", engine_runs() and "brief" not in shell_eval("global.display.focus_window.title"))
+    engine = engine_process()
+    pointer.type("x")
+    time.sleep(3)
+    titled("titles")
+    check("a page that changes its title all the time harms nothing", engine_process() == engine)
+
+    # By now the engine has run long enough to be started again by itself.
+    comes_back("titles", lambda: os.kill(engine_process(), signal.SIGKILL))
+    steps = wheel(2, "titles")
+    check(f"the engine comes back by itself with the page, and the wheel counts at once: {steps}", len(steps[0]) == 1 and steps[0] == steps[1])
+    pointer.type("q")
+    titled("other")
+    check("the tab of a page that closes itself goes too", engine_runs())
+    app.kill()
+    gone("kill -9")
+
+
+CTRL, SHIFT, TAB, ENTER, ESCAPE, UP = 0xFFE3, 0xFFE1, 0xFF09, 0xFF0D, 0xFF1B, 0xFF52
+
+
+def layout():
+    """As it was saved last."""
+    return json.loads(pathlib.Path(os.environ["XDG_STATE_HOME"], "knui/layout.json").read_text())
+
+
+def server_list():
+    """What this run's own server says of the terminal of each pane."""
+    said = subprocess.run([APP.with_name("knui-server"), "list"], capture_output=True, text=True, timeout=10)
+    return json.loads(said.stdout or "{}")
+
+
+def programs():
+    """The process of each pane's terminal."""
+    states = {pane: terminal["state"] for pane, terminal in server_list().items()}
+    return {pane: state["Running"]["pid"] for pane, state in states.items() if "Running" in state}
+
+
+def activities():
+    """What the agent in each terminal says it does."""
+    return [(terminal["status"] or {}).get("activity") for terminal in server_list().values()]
+
+
+def new_folder(name, **files):
+    folder = K / ".local/r/h" / name
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    for file, text in files.items():
+        (folder / file).write_text(text)
+    return folder
+
+
+def terminal(pointer, folder):
+    """Opens a folder, and waits until its shell takes what is typed."""
+    app = start("app", str(APP), str(folder))
+    wait_for("window", lambda: shell_eval("global.display.focus_window?.title"), 20)
+    # GNOME makes the virtual keyboard at the first key, which the app then can't see: press Shift.
+    pointer.key(SHIFT)
+    wait_for("terminal", programs, 10)
+    time.sleep(1.5)
+    return app
+
+
+def says(pointer, folder, command, file="said"):
+    """What a command puts in a file, typed into the terminal with the keyboard."""
+    (folder / file).unlink(missing_ok=True)
+    pointer.type(f"{command} > {file}.new; mv {file}.new {file}")
+    pointer.key(ENTER)
+    wait_for(f"end of {command}", (folder / file).exists, 10)
+    return (folder / file).read_text()
+
+
+# Shows each key, and writes down when it came.
+KEYS = """import os, time, tty
+tty.setraw(0)
+with open("keys", "w") as out:
+    while (key := os.read(0, 1)) != b"\\4":
+        print(time.monotonic_ns(), key.decode(), file=out, flush=True)
+        os.write(1, key)
+os.system("stty sane")
+"""
+
+
+def held_key(pointer, folder):
+    """A key that is held down stops when it is released, so its repeats must not pile up."""
+    pointer.type("python3 keys.py")
+    pointer.key(ENTER)
+    time.sleep(1)
+    sent, begin = [], time.monotonic()
+    letters = "".join(random.choices("abcdefghijklmnopqrstuvwxyz", k=200))
+    for number, letter in enumerate(letters):
+        time.sleep(max(0, begin + number * 0.03 - time.monotonic()))
+        sent.append(time.monotonic_ns())
+        for down in (True, False):
+            pointer.send("NotifyKeyboardKeysym", "(ub)", ord(letter), down)
+    time.sleep(2)
+    pointer.key(CTRL, ord("d"))
+    came = [line.split() for line in (folder / "keys").read_text().splitlines()]
+    late = [(int(at) - sent) / 1e6 for (at, _), sent in zip(came, sent)]
+    check(f"200 keys, one each 30 ms, all come in order, the last 20 after ms: {spread(late[-20:])}",
+          "".join(letter for _, letter in came) == letters and statistics.median(late[-20:]) < 50)
+
+
+def terminals(pointer):
+    """Terminals in the window: how fast a key shows, a flood, selection, the clipboard and vi."""
+    folder = new_folder("terminals", **{"keys.py": KEYS})
+    app = terminal(pointer, folder)
+    maximise()
+    pointer.type("cat")
+    pointer.key(ENTER)
+    time.sleep(0.5)
+    count_updates()
+    time.sleep(1)
+    updates()
+    time.sleep(2)
+    check("a still terminal causes no window updates", not updates())
+    waits = []
+    for letter in "the quick brown fox jumps over the lazy dog ":
+        updates()
+        at = time.monotonic_ns() / 1000
+        pointer.key(ord(letter))
+        time.sleep(random.uniform(0.08, 0.12))
+        waits += [(t - at) / 1000 for t in updates()[:1]]
+    check(f"{len(waits)} of 44 keys show, ms: {spread(waits)}", len(waits) == 44 and statistics.quantiles(waits, n=20)[-1] < 50)
+    pointer.key(CTRL, ord("c"))
+    held_key(pointer, folder)
+
+    left, top = pane_corner()
+    top += HEAD
+    pointer.move(left + 60, top + 14)
+    time.sleep(0.5)
+    before = memory_mb()
+    pointer.key(CTRL, ord("c"))
+    pointer.type("clear; seq 2000000; touch flooded")
+    updates()
+    begin = time.time()
+    pointer.key(ENTER)
+    wait_for("end of the flood", (folder / "flooded").exists, 30)
+    took = time.time() - begin
+    frames = len(updates())
+    time.sleep(0.5)
+    screenshot("flood")
+    check(f"2 million lines in {took:.1f} s at {frames / took:.0f} fps, memory MB: {before}, then {memory_mb()}, and {memory_mb("knui-server")} of the server", took < 10 and frames / took > 25)
+
+    pointer.type("clear; yes")
+    pointer.key(ENTER)
+    time.sleep(2)
+    begin = time.time()
+    pointer.key(CTRL, ord("c"))
+    pointer.type("touch stopped")
+    pointer.key(ENTER)
+    wait_for("shell after yes", (folder / "stopped").exists, 5)
+    check(f"Ctrl+C ends an endless flood: {time.time() - begin:.1f} s, with the next command", True)
+
+    pointer.type("clear; echo; echo copied words")
+    pointer.key(ENTER)
+    time.sleep(0.5)
+    # The second row, in the second word.
+    pointer.move(left + 6 + CELL[0] * 9, top + 6 + CELL[1] * 3 // 2)
+    time.sleep(0.1)
+    for _ in range(2):
+        pointer.click()
+    time.sleep(0.3)
+    screenshot("selected")
+    pointer.key(CTRL, SHIFT, ord("c"))
+    time.sleep(0.5)
+    pointer.type("printf %s ")
+    pointer.key(CTRL, SHIFT, ord("v"))
+    time.sleep(0.5)
+    copied = says(pointer, folder, "")
+    check(f"a double click selects a word, and it can be copied and pasted: {copied!r}", copied == "words")
+    pointer.type("clear; echo; echo other words")
+    pointer.key(ENTER)
+    time.sleep(0.5)
+    pointer.move(left + 6 + CELL[0] * 2, top + 6 + CELL[1] * 3 // 2)
+    time.sleep(0.6)
+    for _ in range(2):
+        pointer.click()
+    time.sleep(0.3)
+    pointer.type("printf %s ")
+    pointer.click(0x112)
+    time.sleep(0.5)
+    pasted = says(pointer, folder, "")
+    check(f"the middle button pastes what is selected: {pasted!r}", pasted == "other")
+    display = says(pointer, folder, "printf %s $WAYLAND_DISPLAY")
+    check(f"programs get the display of the session: {display}", display == os.environ["WAYLAND_DISPLAY"])
+
+    pointer.type("vi file")
+    pointer.key(ENTER)
+    time.sleep(1)
+    pointer.type("ihello from vi")
+    pointer.key(ESCAPE)
+    screenshot("vi")
+    pointer.type(":wq")
+    pointer.key(ENTER)
+    wait_for("vi's file", (folder / "file").exists, 5)
+    check("vi edits a file", (folder / "file").read_text() == "hello from vi\n")
+    app.kill()
+    gone("kill -9")
+
+
+def mark_colour(pixel):
+    """By how it is tinted, as thin lines and quiet agents are paler."""
+    red, green, blue = pixel
+    return "blue" if blue - red > 50 else "yellow" if min(red, green) - blue > 25 else "green" if green - red > 40 else "red" if red - green > 50 else None
+
+
+def marks():
+    """The marks of the agents in the sidebar, from top to bottom, by colour. An idle one has none of these."""
+    left, top, _, height = window()
+    begin = TOP + 32 + (height - TOP - 64) // 2 + 32
+    image = picture(left + SIDEBAR - 34, top + begin, 20, height - begin)
+    data, stride, size = image.get_pixels(), image.get_rowstride(), image.get_n_channels()
+    seen, last = [], -9
+    for y in range(image.get_height()):
+        for name in {mark_colour(data[y * stride + x * size:][:3]) for x in range(image.get_width())} - {None}:
+            if y - last > 14 or seen[-1] != name:
+                seen.append(name)
+            last = y
+    return seen
+
+
+def steady_marks():
+    """The marks, once GNOME can take screenshots."""
+    seen = None
+
+    def look():
+        nonlocal seen
+        seen = marks()
+        return True
+    wait_for("screenshot", look, 5)
+    return seen
+
+
+def picture(*area):
+    """The pixels of a part of the screen."""
+    path = str(OUT / "part.png")
+    Gio.bus_get_sync(Gio.BusType.SESSION).call_sync("org.gnome.Shell", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "ScreenshotArea",
+                                                  GLib.Variant("(iiiibs)", (*area, False, path)), None, 0, 5000, None)
+    return GdkPixbuf.Pixbuf.new_from_file(path)
+
+
+def click_at(pointer, x, y, button=0x110):
+    pointer.move(x, y - 1)
+    pointer.move(x, y)
+    time.sleep(0.3)
+    pointer.click(button)
+    time.sleep(0.5)
+
+
+def tabs(pointer):
+    """The window's own parts: tabs and panes close with the mouse, groups fold, the sidebar hides, and the top moves the window."""
+    say = "while read state; do printf '\\033]7501;state=%s\\007' $state; done"
+    first, second = new_folder("first", say=say), new_folder("second", say=say)
+    subprocess.run(["git", "init", "-q", "-b", "fix/tabs", second], check=True)
+    app = terminal(pointer, first)
+    app.kill()
+    gone("kill -9")
+    app = start("app", str(APP), str(second), f"{SITE}/page/still")
+    wait_for("second space", lambda: len(programs()) == 2, 10)
+    time.sleep(2)
+    pointer.type("sh say")
+    pointer.key(ENTER)
+    pointer.type("working")
+    pointer.key(ENTER)
+    pointer.key(CTRL, SHIFT, ord("d"))
+    wait_for("third terminal", lambda: len(programs()) == 3, 5)
+    time.sleep(1)
+    pointer.type("sh say")
+    pointer.key(ENTER)
+    pointer.type("blocked")
+    pointer.key(ENTER)
+    wait_for("both marks", lambda: marks() == ["yellow", "blue"], 5)
+    left, top, width, height = window()
+    pointer.move(left + 700, top + 400)
+    time.sleep(0.5)
+    screenshot("tabs")
+    agents = top + TOP + 32 + (height - TOP - 64) // 2 + 32
+    click_at(pointer, left + 100, agents + 4 + 16)
+    # The one with the keyboard shows also in a closed group.
+    # Below it comes the other group.
+    click_at(pointer, left + 100, agents + 4 + 32 + 1 + 36 + 1 + 16)
+    check(f"groups fold, but not the agent on screen: {marks()}", marks() == ["yellow"])
+    screenshot("folded")
+    click_at(pointer, left + 100, agents + 4 + 16)
+    branch = picture(left + 150, top + TOP + 32 + 4 + 33, 90, 32)
+    subprocess.run(["git", "-C", second, "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+    # The app looks when a program does something.
+    pointer.type("blocked")
+    pointer.key(ENTER)
+    time.sleep(2.5)
+    check("a space shows its branch, and follows it", picture(left + 150, top + TOP + 32 + 4 + 33, 90, 32).get_pixels() != branch.get_pixels())
+
+    # Under the pointer the icon of a tab is a button.
+    count = lambda: [len(space["tabs"]) for space in layout()["spaces"]]
+    pointer.key(CTRL, SHIFT, ord("t"))
+    wait_for("fourth terminal", lambda: len(programs()) == 4, 5)
+    check(f"tabs: {count()}", count() == [1, 2])
+    shown = left + SIDEBAR + GAP
+    pointer.move(shown + 60, top + TOP // 2)
+    time.sleep(0.5)
+    screenshot("hovered")
+    pointer.key(CTRL, 0xFF56)
+    time.sleep(1)
+    check("Ctrl+PageDown shows the next tab, and then the first one", layout()["spaces"][1]["shown"] == 0)
+    pointer.key(CTRL, 0xFF56)
+    time.sleep(1)
+    # The shown tab is the last, and 96 wide, as its name is short.
+    x, y = plus(shown, left + panel_side() - GAP - 30)
+    click_at(pointer, x + 4 - 96 + 14, y)
+    check("the button on a tab closes it", count() == [1, 1])
+    click_at(pointer, left + panel_side() - GAP - 16, top + TOP + HEAD // 2)
+    wait_for("closed pane", lambda: len(programs()) == 2, 5)
+    check("the button on a pane closes it", True)
+    pointer.key(CTRL, SHIFT, ord("t"))
+    wait_for("another tab", lambda: len(programs()) == 3, 5)
+    click_at(pointer, shown + 60, top + TOP // 2, 0x112)
+    wait_for("closed tab", lambda: len(programs()) == 2, 5)
+    check("a middle click closes a tab with its program", count() == [1, 1])
+    time.sleep(1)
+    screenshot("page")
+    click_at(pointer, left + panel_side() + GAP + 14, top + TOP // 2)
+    shown = layout()["spaces"][1]["panel"]
+    check(f"a page has a tab in the panel with such a button, and the panel closes with its last tab: {shown}", not shown["views"] and not shown["open"])
+    pane = pane_corner()
+    click_at(pointer, left + 20, top + TOP // 2)
+    screenshot("hidden")
+    click_at(pointer, left + 20, top + TOP // 2)
+    check("the sidebar hides and comes back", pane_corner() == pane)
+    pointer.move(left + width // 2, top + TOP // 2)
+    time.sleep(0.3)
+    pointer.send("NotifyPointerButton", "(ib)", 0x110, True)
+    for step in range(1, 11):
+        pointer.move(left + width // 2 + step * 10, top + TOP // 2 + step * 10)
+        time.sleep(0.03)
+    pointer.send("NotifyPointerButton", "(ib)", 0x110, False)
+    time.sleep(0.5)
+    moved = window()
+    check(f"the top moves the window: {moved[0] - left}, {moved[1] - top}", moved[0] - left > 50 and moved[1] - top > 50)
+
+    left, top, _, _ = moved
+    names = lambda: [space["name"] for space in layout()["spaces"]]
+    # Its first program is gone while the other runs.
+    pointer.type("true | sleep 100")
+    pointer.key(ENTER)
+    time.sleep(1)
+    lines = [top + TOP + 32 + 4 + 33 * at + 16 for at in range(2)]
+    close = left + 8 + 8 + 8
+    click_at(pointer, close, lines[1])
+    screenshot("closing")
+    check(f"closing a space with a program asks first: {names()}", names() == ["first", "second"])
+    answer = lines[1] + 16 + 1 + 8 + 15 + 8 + 12
+    click_at(pointer, left + 256 - 8 - 8 - 70, answer)
+    check(f"and Cancel keeps it: {names()}", names() == ["first", "second"] and len(programs()) == 2)
+    click_at(pointer, close, lines[1])
+    click_at(pointer, left + 256 - 8 - 8 - 20, answer)
+    wait_for("closed space", lambda: len(programs()) == 1, 5)
+    check(f"and Close ends it: {names()}", names() == ["first"])
+    pointer.type("sleep 100 &")
+    pointer.key(ENTER)
+    time.sleep(1)
+    click_at(pointer, close, lines[0])
+    screenshot("closing-job")
+    check(f"a program in the background counts too: {names()}", names() == ["first"])
+    pointer.type("kill %1")
+    pointer.key(ENTER)
+    time.sleep(1)
+    click_at(pointer, close, lines[0])
+    wait_for("last space", lambda: not programs(), 5)
+    check(f"a space with waiting shells closes at once: {names()}", names() == [])
+    screenshot("none")
+    app.kill()
+    gone("kill -9")
+
+
+def drag(pointer, x, y, far, down=0):
+    """Pulls something sideways with the mouse, and perhaps down."""
+    pointer.move(x, y)
+    time.sleep(0.5)
+    pointer.send("NotifyPointerButton", "(ib)", 0x110, True)
+    for step in range(1, 11):
+        pointer.move(x + step * far // 10, y + step * down // 10)
+        time.sleep(0.03)
+    pointer.send("NotifyPointerButton", "(ib)", 0x110, False)
+    time.sleep(0.5)
+
+
+def spaces(pointer):
+    """Spaces, tabs and splits: they and their programs outlive the app, and agents show what they do."""
+    say = "while read state; do printf '\\033]7501;state=%s\\007' $state; done"
+    first, second = new_folder("first", say=say), new_folder("second", say=say)
+    app = terminal(pointer, first)
+    pointer.key(CTRL, SHIFT, ord("d"))
+    wait_for("second terminal", lambda: len(programs()) == 2, 5)
+    time.sleep(1)
+    here = says(pointer, first, "pwd").strip()
+    check("a split has a shell of its own, in the folder of the space", here == str(first))
+    # A page beside it has the keyboard from the first key on, also while it opens and after it crashed.
+    pointer.key(CTRL, SHIFT, ord("b"))
+    pointer.type(f"{SITE}/page/still")
+    pointer.key(ENTER)
+    pointer.type("touch wrong; ")
+    wait_for("page", page_processes, 5)
+    time.sleep(1)
+    for pid in page_processes():
+        os.kill(pid, signal.SIGKILL)
+    time.sleep(1)
+    screenshot("crashed")
+    pointer.type("touch wrong")
+    pointer.key(ENTER)
+    pointer.key(CTRL, SHIFT, ord("r"))
+    wait_for("page again", page_processes, 5)
+    time.sleep(1)
+    pointer.type("touch wrong")
+    pointer.key(ENTER)
+    # X11 would give the keys to the page under the pointer.
+    left, top = pane_corner()
+    pointer.move(right_side() - 100, top + 300)
+    pointer.key(CTRL, SHIFT, ord("j"))
+    time.sleep(0.5)
+    beside = says(pointer, first, "echo beside").strip()
+    check(f"a terminal gets the keys, also with the pointer over a page: {beside}", beside == "beside")
+    pointer.move(left + 100, top + 300)
+    time.sleep(0.5)
+    pointer.move(right_side() - 100, top + 300)
+    time.sleep(0.5)
+    still = says(pointer, first, "echo still").strip()
+    check(f"a page doesn't take the keyboard when the pointer comes over it: {still}", still == "still")
+    pointer.click()
+    time.sleep(0.5)
+    pointer.type("touch wrong")
+    pointer.key(ENTER)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    time.sleep(0.5)
+    back = says(pointer, first, "echo right").strip()
+    check(f"a page keeps the keyboard, and gives it back when it closes: {back}", back == "right" and not (first / "wrong").exists())
+
+    pointer.key(CTRL, SHIFT, ord("t"))
+    wait_for("third terminal", lambda: len(programs()) == 3, 5)
+    other = subprocess.run([APP, second], capture_output=True, text=True, timeout=10)
+    check("a second knui says so and quits", other.returncode != 0 and "open already" in other.stderr)
+    app.kill()
+    gone("kill -9")
+
+    before, running = layout(), programs()
+    app = start("app", str(APP), str(second), f"{SITE}/page/still")
+    wait_for("fourth terminal", lambda: len(programs()) == 4, 10)
+    check("after kill -9 and a restart the terminals run on", running.items() <= programs().items())
+    check("and the layout is the same", layout()["spaces"][:1] == before["spaces"])
+    time.sleep(2)
+
+    def shows(state, *wanted):
+        """What a program in the shown terminal says of itself must show in the list."""
+        pointer.type(state)
+        pointer.key(ENTER)
+        seen = None
+
+        def right():
+            nonlocal seen
+            seen = marks()
+            return seen == list(wanted)
+        try:
+            wait_for(state, right, 8)
+        except SystemExit:
+            screenshot("marks")
+            check(f"{state} shows {seen}, not {wanted}", False)
+    pointer.type("sh say")
+    pointer.key(ENTER)
+    shows("working", "blue")
+    shows("done", "green")
+    pointer.key(CTRL, SHIFT, 0xFF56)
+    time.sleep(1)
+    pointer.type("sh say")
+    pointer.key(ENTER)
+    shows("blocked", "yellow", "green")
+    check("agents show in the list, the most urgent first, and the others after them", True)
+
+    left, top = pane_corner()
+    width = right_side() - left
+    pointer.key(CTRL, 0xFF55)
+    time.sleep(1)
+    middle = left + width // 2
+    # GNOME makes the virtual mouse at the first move, and loses a press that follows too soon.
+    pointer.move(middle - 100, top + 300)
+    time.sleep(1)
+    pointer.move(middle, top + 300)
+    time.sleep(0.2)
+    pointer.send("NotifyPointerButton", "(ib)", 0x110, True)
+    for step in range(1, 11):
+        pointer.move(middle - step * width // 40, top + 300)
+        time.sleep(0.02)
+    pointer.send("NotifyPointerButton", "(ib)", 0x110, False)
+    time.sleep(0.5)
+    share = layout()["spaces"][0]["tabs"][0]["root"]["Split"]["share"]
+    check(f"the line between two panes moves with the mouse: {share:.2f}", abs(share - 0.25) < 0.01)
+    screenshot("split")
+
+    pointer.key(CTRL, ord("c"))
+    for left_over in (3, 2):
+        pointer.type("exit")
+        pointer.key(ENTER)
+        wait_for(f"{left_over} terminals", lambda: len(programs()) == left_over, 5)
+        time.sleep(0.5)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    wait_for("1 terminal", lambda: len(programs()) == 1, 5)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    wait_for("closed space", lambda: len(layout()["spaces"]) <= 1, 5)
+    check("a pane goes with its program, and a space with its last pane", True)
+    for _ in range(3):
+        pointer.key(CTRL, SHIFT, ord("w"))
+        time.sleep(0.3)
+    wait_for("no spaces", lambda: not layout()["spaces"] and not programs(), 5)
+    time.sleep(0.5)
+    screenshot("empty")
+    app.kill()
+    gone("kill -9")
+
+
+def agent(pointer):
+    app = terminal(pointer, new_folder("agent"))
+    run_agent(pointer)
+    app.kill()
+    gone("kill -9")
+
+
+def run_agent(pointer):
+    """A real Claude Code session shows what it does. Uses the login of whoever runs this, for one short task."""
+    status = lambda: activities()[0]
+    pointer.type(f"HOME={pathlib.Path(os.path.expanduser('~' + os.environ['USER']))} claude --model haiku")
+    pointer.key(ENTER)
+    time.sleep(6)
+    screenshot("asks")
+    pointer.key(ENTER)  # It asks whether to trust the folder.
+    wait_for("Idle", lambda: status() == "Idle", 20)
+    time.sleep(2)
+    said = [("Idle", steady_marks())]
+    pointer.type("Ask me with your AskUserQuestion tool: tea or coffee?")
+    pointer.key(ENTER)
+    for state in ("Working", "Blocked"):
+        wait_for(state, lambda: status() == state, 40)
+        time.sleep(0.3)
+        said.append((state, steady_marks()))
+        screenshot(state)
+    pointer.key(ENTER)
+    wait_for("the end", lambda: status() in ("Idle", "Done"), 40)
+    time.sleep(0.5)
+    said.append((status(), steady_marks()))
+    screenshot("Done")
+    print(said)
+    check("a real Claude Code session shows working, blocked and done, and no coloured mark before", [seen for _, seen in said] == [[], ["blue"], ["yellow"], ["green"]])
+
+
+def everything(pointer, site, seconds):
+    """The whole app as it is used: an agent beside a page for a long time, a crash, and everything is there again."""
+    def said(line):
+        return site.read_text().splitlines().count(line)
+
+    def visit(address):
+        pointer.key(CTRL, SHIFT, ord("l"))
+        time.sleep(0.5)
+        pointer.type(address)
+        pointer.key(ENTER)
+    folder = new_folder("all")
+    app = terminal(pointer, folder)
+    maximise()
+    pointer.key(CTRL, SHIFT, ord("b"))
+    pointer.type(f"{SITE}/")
+    pointer.key(ENTER)
+    titled("Login")
+    time.sleep(1)
+    pointer.type("tester")
+    pointer.key(TAB)
+    pointer.type("test-only")
+    pointer.key(ENTER)
+    wait_for("page after login", lambda: said("home: logged in"), 10)
+    visit(f"{SITE}/scroll")
+    titled("Scroll test")
+    pointer.key(CTRL, SHIFT, ord("j"))
+    time.sleep(0.5)
+    run_agent(pointer)
+
+    widen(pointer)
+    # The wheel's first notch only makes GNOME's virtual mouse.
+    for y in (990, 1000):
+        pointer.move(3000, y)
+        time.sleep(0.5)
+    pointer.notch(-1)
+    time.sleep(1)
+    count_updates()
+    smooth(pointer)
+    memory = []
+
+    def watch(at):
+        memory.append((at, memory_mb()))
+        if len(memory) % 30 == 1:
+            print(f"{at:.0f} s: {memory[-1][1]} MB, {memory_parts()}", flush=True)
+    scroll_for(pointer, seconds, watch)
+    first, last = (statistics.median(mb for at, mb in memory if begin <= at / seconds < begin + 1 / 12) for begin in (1 / 2, 11 / 12))
+    check(f"memory stays flat over the second half of {seconds} s: {first:.0f} MB, then {last:.0f} MB", last < first * 1.03)
+    smooth(pointer)
+    screenshot("used")
+
+    pointer.key(CTRL, SHIFT, ord("k"))
+    homes = said("home: logged in")
+    visit(f"{SITE}/")
+    wait_for("home", lambda: said("home: logged in") > homes, 10)
+    time.sleep(1)
+    before, running = layout(), programs()
+    app.kill()
+    gone("kill -9")
+    app = start("app", str(APP))
+    wait_for("the page, still logged in", lambda: said("home: logged in") > homes + 1, 10)
+    time.sleep(2)
+    screenshot("reopened")
+    check("after kill -9 the same terminals, layout and login are back", programs() == running and layout() == before)
+    app.kill()
+    gone("kill -9")
+
+
+class Portal:
+    """Stands in for the desktop's file dialog, and picks what it is told to."""
+    NAME, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+    XML = """<node><interface name="org.freedesktop.portal.FileChooser"><property name="version" type="u" access="read"/>""" + "".join(
+        f"""<method name="{method}"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{{sv}}" direction="in"/>
+        <arg type="o" direction="out"/></method>""" for method in ("OpenFile", "SaveFile")) + "</interface></node>"
+
+    def __init__(self):
+        self.picks, self.asked = [], []
+        self.loop = GLib.MainLoop(GLib.MainContext.new())
+        ready = threading.Event()
+        threading.Thread(target=self.serve, args=(ready,), daemon=True).start()
+        ready.wait()
+
+    def serve(self, ready):
+        self.loop.get_context().push_thread_default()
+        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        self.bus = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], flags, None, None)
+        self.bus.register_object(self.PATH, Gio.DBusNodeInfo.new_for_xml(self.XML).interfaces[0], self.called, lambda *_: GLib.Variant("u", 4), None)
+        # Replaces the real one, if that runs already.
+        self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", (self.NAME, 2)), None, 0, 5000, None)
+        ready.set()
+        self.loop.run()
+
+    def called(self, _bus, sender, _path, _interface, method, args, call):
+        _, title, options = args.unpack()
+        self.asked.append((method, title, options))
+        request = f"{self.PATH}/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
+        call.return_value(GLib.Variant("(o)", (request,)))
+        picked = self.picks.pop(0)
+        answer = (0, {"uris": GLib.Variant("as", [path.as_uri() for path in picked])}) if picked else (1, {})
+        self.bus.emit_signal(sender, request, "org.freedesktop.portal.Request", "Response", GLib.Variant("(ua{sv})", answer))
+
+
+def windows(pointer):
+    """The size of the windows that a page opens on a scaled desktop."""
+    app = open_app(f"{SITE}/browse", "browse")
+    # The virtual mouse loses its first press.
+    pointer.move(1900, 990)
+    pointer.key(ESCAPE)
+    time.sleep(2)
+    left, top = page_corner()
+    app_left, app_top, app_width, app_height = window()
+    middle = (left + app_left + app_width - GAP) / 2, (top + app_top + app_height - GAP) / 2
+    for y, (width, height) in ((40, (600, 400)), (690, (800, 600))):
+        # The pointer moves in pixels of the screen.
+        click_at(pointer, (left + 100) * 1.25, (top + y) * 1.25)
+        wait_for("window", lambda: "Popup" in shell_eval("global.display.focus_window?.title"), 10)
+        time.sleep(1)
+        screenshot(f"window-{width}")
+        place = window()
+        # Its title bar puts it a little lower.
+        centred = all(abs(at + size / 2 - wanted) <= 30 for at, size, wanted in zip(place, place[2:], middle))
+        check(f"a window of {width}x{height} has that size, in the middle of its page: {place}", place[2:] == [width, height] and centred)
+        pointer.type("me")
+        pointer.key(ENTER)
+        titled("browse")
+    kill(app)
+
+
+def browse(pointer, site):
+    """Everyday browsing: sign-in windows, downloads, permissions, dialogs, files, passwords and the address."""
+    HOME = pathlib.Path(os.environ["HOME"])
+    portal, saved = Portal(), HOME / "Downloads"
+    shutil.rmtree(saved, ignore_errors=True)
+    folder = new_folder("files", **{"a.txt": "one", "b.txt": "two"})
+    app = open_app(f"{SITE}/browse", "browse")
+    pointer.key(SHIFT)
+    left, top = page_corner()
+    right = right_side()
+    pointer.move(left + 100, top + 600)
+    time.sleep(1)
+
+    def hears(line):
+        wait_for(line, lambda: line in site.read_text().splitlines(), 10)
+
+    def click(x, y):
+        pointer.move(x, y - 1)
+        pointer.move(x, y)
+        time.sleep(0.2)
+        pointer.click()
+        time.sleep(0.5)
+
+    def row(number):
+        click(left + 100, top + 40 + 60 * number)
+
+    def visit(address):
+        pointer.key(CTRL, SHIFT, ord("l"))
+        time.sleep(0.5)
+        pointer.type(address)
+        pointer.key(ENTER)
+    hears("unasked popup null")
+    check("a window that nobody asked for doesn't open", True)
+
+    row(0)
+    wait_for("window to sign in", lambda: shell_eval("global.display.focus_window?.title") == f"{SITE} – Popup", 10)
+    time.sleep(0.5)
+    pointer.type("me")
+    pointer.key(CTRL, ord("a"))
+    pointer.key(CTRL, ord("x"))
+    x, y, _, _ = window()
+    click_at(pointer, x + 100, y + 60, 0x111)
+    time.sleep(0.3)
+    pointer.key(UP)  # To paste as plain text, as there is nothing to select.
+    time.sleep(0.2)
+    screenshot("popup")
+    pointer.key(ENTER)
+    time.sleep(0.3)
+    pointer.key(ENTER)
+    hears("opener heard me")
+    titled("browse")
+    time.sleep(1)
+    check("a window to sign in has the right size, names its site, has a menu, and reports back to the page", "popup of 600x400, opener true" in site.read_text())
+
+    for name in ("report.txt", "report (1).txt"):
+        row(1)
+        wait_for(name, lambda: (saved / name).read_text() == "saved", 5)
+    check("downloads are saved, each in a file of its own", True)
+    visit(f"127.0.0.1:{PORT}/slow")
+    wait_for("slow download", lambda: any(saved.glob("slow*")), 5)
+    time.sleep(1)
+    screenshot("download")
+    click(right - 34, top - BAR // 2)
+    hears("slow download ended")
+    wait_for("end of its file", lambda: not any(saved.glob("*slow*")), 5)
+    check("a download can be cancelled, and leaves no file", shell_eval("global.display.focus_window.title") == "browse")
+
+    row(2)
+    screenshot("permission")
+    click(right - 30, top + 18)
+    hears("clipboard NotAllowedError")
+    row(2)
+    click(right - 110, top + 18)
+    hears("clipboard yes")
+    check("a site gets a permission only after a yes", True)
+
+    row(9)
+    time.sleep(1)
+    pointer.key(ENTER)
+    time.sleep(0.5)
+    screenshot("both")
+    click(right - 30, top + 18)
+    time.sleep(0.5)
+    pointer.key(ENTER)
+    hears("both true")
+    hears("location User denied Geolocation")
+    check("a dialog that comes after it doesn't let Enter agree to a permission", True)
+
+    row(8)
+    time.sleep(0.5)
+    visit(f"{SITE}/page/after")
+    titled("after")
+    time.sleep(0.5)
+    pointer.type("a")
+    hears("typed after a")
+    screenshot("withdrawn")
+    visit(f"{SITE}/browse")
+    titled("browse")
+    time.sleep(1)
+    check("a page that goes away takes its question with it", True)
+
+    portal.picks = [[folder / "a.txt", folder / "b.txt"], None, [folder]]
+    row(3)
+    hears("file a.txt one")
+    hears("file b.txt two")
+    row(3)
+    wait_for("second dialog", lambda: len(portal.asked) == 2, 5)
+    method, title, options = portal.asked[0]
+    print(title, options.get("filters"))
+    check("a page gets the files that were picked", options["multiple"] and str(PORT) in title)
+
+    row(4)
+    screenshot("prompt")
+    pointer.type("somebody")
+    pointer.key(ENTER)
+    hears("prompt somebody")
+    row(7)
+    pointer.key(ESCAPE)
+    hears("confirm false")
+    row(7)
+    pointer.key(ENTER)
+    hears("confirm true")
+    check("a page can ask with a dialog, and the keyboard answers it", True)
+
+    row(5)
+    screenshot("password")
+    pointer.type("tester")
+    pointer.key(TAB)
+    pointer.type("test-only")
+    pointer.key(ENTER)
+    hears("private: ok")
+    titled("Private")
+    click(left + 15, top - BAR // 2)
+    titled("browse")
+    check("a server can ask for a password, and Back goes back", True)
+
+    row(6)
+    titled("linked")
+    pointer.type("a")
+    hears("typed linked a")
+    pointer.key(CTRL, SHIFT, ord("w"))
+    titled("browse")
+    check("a link that asks for a page of its own gets one", True)
+
+    visit(f"localhost:{PORT + 1}")
+    time.sleep(2)
+    screenshot("refused")
+    check("a page that can't be loaded keeps its address", f"localhost:{PORT + 1}" in json.dumps(layout()))
+    visit(f"localhost:{PORT}/page/still")
+    titled("still")
+    pointer.type("b")
+    hears("typed still b")
+    check("an address can be typed, also after one that doesn't answer", True)
+
+    pointer.key(CTRL, SHIFT, ord("d"))
+    wait_for("terminal", lambda: len(programs()) == 2, 5)
+    time.sleep(1)
+    click(left + 250, top - BAR // 2)
+    pointer.type(f"{SITE}/browse")
+    pointer.key(ENTER)
+    titled("browse")
+    check("a click on its address leaves the terminal for a page", True)
+
+    def windows():
+        return shell_eval("global.get_window_actors().map(a => a.meta_window.title).join()")
+    time.sleep(1)
+    row(0)
+    wait_for("window to sign in", lambda: "Popup" in windows(), 10)
+    time.sleep(0.5)
+    click(left + 100, top + 650)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    wait_for("end of the window to sign in", lambda: "Popup" not in windows(), 5)
+    check("a page that closes takes its windows with it", True)
+
+    pointer.key(CTRL, SHIFT, ord("n"))
+    wait_for("space", lambda: layout()["spaces"][-1]["folder"] == str(folder), 5)
+    check("a folder that was picked opens as a space", portal.asked[2][2]["directory"])
+
+    pointer.key(CTRL, SHIFT, ord("b"))
+    pointer.type(f"{SITE}/slow")
+    pointer.key(ENTER)
+    wait_for("slow download", lambda: any(saved.glob("slow*")), 5)
+    time.sleep(1)
+    app.kill()
+    gone("kill -9")
+    check(f"a download that didn't end leaves no file with its name: {os.listdir(saved)}", not any(saved.glob("slow*")))
+
+
+def scale_display(bus):
+    """The scaling of a 1.25 desktop: X11 programs draw at twice the size and GNOME shrinks them."""
+    def config(method, args=None):
+        name = "org.gnome.Mutter.DisplayConfig"
+        return bus.call_sync(name, "/org/gnome/Mutter/DisplayConfig", name, method, args, None, 0, 5000, None).unpack()
+    serial, monitors, *_ = config("GetCurrentState")
+    layout = [(0, 0, 1.25, 0, True, [("Meta-0", monitors[0][1][0][0], {})])]
+    config("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, layout, {})))
+    time.sleep(2)
+    # In a full session, GNOME's settings daemon does this.
+    subprocess.run(["xrdb", "-merge"], input="Xft.dpi: 192\n", text=True, check=True)
+
+
+def main():
+    threading.Thread(target=guard, daemon=True).start()
+    start("pipewire", "pipewire")
+    start("wireplumber", "wireplumber")
+    subprocess.run(["gsettings", "set", "org.gnome.mutter", "experimental-features", "['scale-monitor-framebuffer', 'xwayland-native-scaling']"], check=True)
+    start("shell", "gnome-shell", "--headless", "--unsafe-mode", "--wayland-display=knui-0", "--virtual-monitor", "3840x2160@60")
+    os.environ["WAYLAND_DISPLAY"] = "knui-0"
+    site = start("site", sys.executable, "-u", str(K / "tests/pages/server.py"), str(PORT))
+    pointer = None
+
+    def ready():
+        nonlocal pointer
+        pointer = Input()
+        return True
+    wait_for("display", ready)
+    wait_for("XWayland", lambda: shell_env("DISPLAY"), 15)
+    os.environ.update(DISPLAY=shell_env("DISPLAY"), XAUTHORITY=shell_env("XAUTHORITY"))
+    if SCALED:
+        scale_display(pointer.bus)
+        pointer = Input()  # The display change ended the first one's stream.
+
+    if SCENARIO == "terminals":
+        return terminals(pointer)
+    if SCENARIO == "tabs":
+        return tabs(pointer)
+    if SCENARIO == "spaces":
+        return spaces(pointer)
+    if SCENARIO == "agent":
+        return agent(pointer)
+    if SCENARIO == "all":
+        return everything(pointer, site.log, int(sys.argv[2]) if len(sys.argv) > 2 else 7200)
+    if SCENARIO == "login":
+        return login(pointer, site.log)
+    if SCENARIO == "windows":
+        return windows(pointer)
+    if SCENARIO == "browse":
+        return browse(pointer, site.log)
+    if SCENARIO == "pages":
+        return pages(pointer, site.log)
+    page = SITE + "/scroll", "Scroll test"
+    app = open_app(*page)
+    if SCENARIO == "sandbox":
+        sandbox()
+        kill(app)
+        gone("kill -9")
+        refusal(page[0])
+    elif SCENARIO == "exit":
+        close_window()
+        gone("quit")
+        open_app(*page).kill()
+        gone("kill -9")
+        os.killpg(open_app(*page).pid, signal.SIGINT)
+        gone("Ctrl-C")
+        for wait in (0, 0.05, 0.1, 0.2, 0.4):
+            app = start("app", str(APP), page[0])
+            wait_for("engine", engine_runs)
+            time.sleep(wait)
+            app.kill()
+            gone(f"kill -9 {wait} s into the engine's start")
+        with open(pathlib.Path(os.environ["XDG_DATA_HOME"]) / "knui/web/knui.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            app = start("app", str(APP), page[0])
+            wait_for("engine", engine_runs)
+            time.sleep(0.5)
+            app.kill()
+            gone("kill -9 while another engine has the profile")
+            app = start("app", str(APP), page[0])
+            wait_for("engine", engine_runs)
+            wait_for("engine to give up", lambda: "the web engine quit" in app.log.read_text(), 5)
+            check("with its profile in use it says so and keeps its window", "another knui is using" in app.log.read_text() and app.poll() is None)
+    elif SCENARIO == "reopen":
+        for _ in range(10):
+            kill(app)
+            app = open_app(*page)
+        check("the page appeared at every start", True)
+    else:
+        # On a scaled desktop, X11 programs draw at twice the size.
+        scale = "scale 2" if SCALED else "scale 1"
+        check(f"pages are as big as the app: {scale}", scale in site.log.read_text().splitlines())
+        # GNOME only makes the virtual mouse and keyboard when they are first used, which loses a first press.
+        pointer.move(1900, 990)
+        pointer.key(ESCAPE)
+        time.sleep(1)
+        menus_in_place(pointer)
+        maximise()
+        menus_in_place(pointer)
+        widen(pointer)
+        # GNOME only makes the virtual mouse and its wheel when they are first used, so the app can't
+        # know of them before. Then the pointer leaves the page and returns.
+        for y in (990, 1000):
+            pointer.move(1900, y)
+            time.sleep(0.5)
+        pointer.notch(-1)
+        time.sleep(0.5)
+        for y in (50, 1000):
+            pointer.move(1900, y)
+            time.sleep(0.5)
+        screenshot("before")
+        if SCENARIO == "soak":
+            scroll_for(pointer, int(sys.argv[2]), lambda t: print(f"{t:.0f} s: {memory_mb()} MB, {memory_parts()}", flush=True))
+        else:
+            scroll_speed(pointer)
+
+
+def menus_in_place(pointer):
+    """Each + opens its menu just below it: that of the tabs ends where its button does, that of the panel starts there.
+    A right click in a page opens one at the pointer, or as near as the screen lets it."""
+    left, top, width, height = window()
+    side = left + panel_side()
+    places = {}
+    # The pointer moves in pixels of the screen.
+    scale = 1.25 if SCALED else 1
+
+    def place():
+        return shell_eval("""(m => { const r = m.meta_window.get_frame_rect(); return `${r.x} ${r.y} ${r.width} ${r.height}`; })(
+          global.get_window_actors().find(a => a.meta_window.is_override_redirect() && a.visible))""")
+    # The tab before the + of the panel is 96 wide.
+    for name, middle in (("tabs", side - GAP - 12), ("panel", side + GAP + 96 + 4 + 12)):
+        click_at(pointer, middle * scale, (top + TOP // 2) * scale)
+        screenshot(f"menu-{name}")
+        found = place().rsplit(" ", 1)[0]
+        pointer.key(ESCAPE)
+        x = middle + 12 - 220 if name == "tabs" else middle - 12
+        places[name] = found, f"{x} {top + TOP // 2 + 12 + 4} 220"
+    check(f"each + has its menu below it: {places}", all(found == wanted for found, wanted in places.values()))
+    page_x, page_y = page_corner()
+    for x, y in ((page_x + 100, page_y + 200), (left + width - GAP - 30, top + height - GAP - 10)):
+        click_at(pointer, x * scale, y * scale, 0x111)
+        time.sleep(0.3)
+        screenshot("menu-page")
+        found = tuple(map(int, place().split()))
+        pointer.key(ESCAPE)
+        time.sleep(0.3)
+        screen = shell_eval("(r => `${r.width} ${r.height}`)(global.display.get_monitor_geometry(0))")
+        wide, high = map(int, screen.split())
+        fits = found[0] + found[2] <= wide and found[1] + found[3] <= high
+        near = all(0 <= at - start <= length for at, start, length in zip((x, y), found, found[2:]))
+        exact = found[:2] == (x, y) or x + found[2] > wide or y + found[3] > high
+        check(f"a right click at {x, y} opens the page's menu there: {found} on {screen}", fits and near and exact)
+
+
+def maximise():
+    shell_eval("global.display.focus_window.maximize()")
+    time.sleep(2)
+    frame, work, screen = shell_eval("""(w => { const a = w.get_work_area_current_monitor(), f = w.get_frame_rect(),
+      m = global.display.get_monitor_geometry(0), s = global.display.get_monitor_scale(0);
+      return `${f.width}x${f.height} ${a.width}x${a.height} ${m.width * s}x${m.height * s}@${s}`; })(global.display.focus_window)""").split()
+    scale = "1.25" if SCALED else "1"
+    check(f"the window ({frame}) fills the screen ({screen})", frame == work and screen == f"3840x2160@{scale}")
+
+
+def close_window():
+    shell_eval("global.display.focus_window.delete(global.get_current_time())")
+
+
+def shell_eval(code):
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    ok, out = bus.call_sync("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "Eval",
+                            GLib.Variant("(s)", (code,)), None, 0, 5000, None).unpack()
+    return out.strip('"') if ok and out != "null" else ""
+
+
+def shell_env(name):
+    return shell_eval(f"imports.gi.GLib.getenv('{name}')")
+
+
+def login(pointer, site):
+    """A login must outlive the app, however it ends. Each address has cookies of its own."""
+    def said(line):
+        return site.read_text().splitlines().count(line)
+
+    # GNOME makes the virtual keyboard at the first key, which the app then can't see: press Shift.
+    pointer.key(0xFFE1)
+    time.sleep(0.5)
+    for host, how in (("127.0.0.1", "kill -9"), ("localhost", "Ctrl-C")):
+        url = f"http://{host}:{PORT}/"
+        app = open_app(url, "Login")
+        left, top = page_corner()
+        # GNOME makes the virtual mouse at the first move, and loses a click that follows too soon.
+        pointer.move(left + 600, top + 300)
+        time.sleep(1)
+
+        def click(x, y):
+            pointer.move(left + x, top + y - 1)
+            pointer.move(left + x, top + y)
+            time.sleep(0.2)
+            pointer.click()
+            time.sleep(0.3)
+        # The password first: Chromium offers names it remembers over that field.
+        for y, text in ((120, "test-only"), (60, "tester")):
+            click(190, y)
+            pointer.type(text)
+        screenshot("typed")
+        logins, homes = said("login: ok"), said("home: logged in")
+        click(190, 180)
+        wait_for("page after login", lambda: said("login: ok") > logins and said("home: logged in") > homes, 10)
+        check("typing, clicks and login", True)
+        begin = time.time()
+        if how == "Ctrl-C":
+            os.killpg(app.pid, signal.SIGINT)
+            wait_for("closed window", lambda: not shell_eval("global.display.focus_window?.title"), 5)
+        else:
+            kill(app)
+        app = open_app(url, "Home")
+        check(f"still logged in {time.time() - begin:.1f} s after {how}", said("home: logged in") > homes + 1)
+        kill(app)
+        gone("kill -9")
+
+
+try:
+    main()
+finally:
+    stop_all()

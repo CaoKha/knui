@@ -1,0 +1,68 @@
+"""Local test site: pages to scroll and browse, and a login whose cookie must survive a restart."""
+import base64, http.server, pathlib, secrets, sys, time, urllib.parse
+
+ROOT = pathlib.Path(__file__).parent
+# New for each run, so a cookie an earlier run left in the profile doesn't count as logged in.
+SESSION = f"session={secrets.token_hex(8)}"
+FORM = """<!doctype html><title>Login</title><form method=post action=/login>
+<input name=user autofocus style="position:absolute;left:40px;top:40px;width:300px;height:40px;font-size:20px">
+<input name=password type=password style="position:absolute;left:40px;top:100px;width:300px;height:40px;font-size:20px">
+<button style="position:absolute;left:40px;top:160px;width:300px;height:40px;font-size:20px">Log in</button></form>"""
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def reply(self, body, code=200, headers=()):
+        data = body.encode()
+        self.send_response(code)
+        for key, value in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(data))), *headers):
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/scroll":
+            return self.reply((ROOT / "scroll.html").read_text())
+        if self.path == "/":
+            who = SESSION in (self.headers.get("Cookie") or "")
+            print("home: logged in" if who else "home: logged out", flush=True)
+            return self.reply("<title>Home</title><h1>Logged in</h1>" if who else FORM)
+        if self.path in ("/browse", "/popup"):
+            return self.reply((ROOT / f"{self.path[1:]}.html").read_text())
+        if self.path == "/file":
+            print("file asked for", flush=True)
+            return self.reply("saved", headers=[("Content-Disposition", "attachment; filename=report.txt")])
+        if self.path == "/slow":
+            print("slow download asked for", flush=True)
+            self.send_response(200)
+            self.send_header("Content-Disposition", "attachment; filename=slow.bin")
+            self.send_header("Content-Length", str(10**9))
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(bytes(100_000))
+                    time.sleep(0.1)
+            except OSError:
+                print("slow download ended", flush=True)
+            return
+        if self.path == "/private":
+            if self.headers.get("Authorization") == "Basic " + base64.b64encode(b"tester:test-only").decode():
+                print("private: ok", flush=True)
+                return self.reply("<title>Private</title>")
+            return self.reply("<title>Refused</title>", 401, [("WWW-Authenticate", 'Basic realm="test"')])
+        if self.path.startswith("/page/"):
+            return self.reply((ROOT / "page.html").read_text().replace("NAME", self.path.removeprefix("/page/")))
+        if self.path.startswith("/log/"):
+            print(urllib.parse.unquote(self.path.removeprefix("/log/")), flush=True)
+            return self.reply("")
+        self.reply("not found", 404)
+
+    def do_POST(self):
+        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        ok = form.get("user") == ["tester"] and form.get("password") == ["test-only"]
+        print("login: ok" if ok else f"login: wrong fields {sorted(form)}", flush=True)
+        cookie = [("Set-Cookie", f"{SESSION}; Max-Age=86400; HttpOnly; SameSite=Lax")] if ok else []
+        self.reply("", 303, [("Location", "/"), *cookie])
+
+    def log_message(self, *_):
+        pass
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()

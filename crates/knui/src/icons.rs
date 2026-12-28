@@ -1,0 +1,64 @@
+//! The icons. Where they come from: `icons/LICENSES.md`.
+
+use rune::{Color, Icon};
+
+use crate::look::LOOK;
+
+macro_rules! icons {
+    ($($name:ident $file:literal)*) => {
+        $(pub(crate) static $name: Icon = Icon::svg($file, include_str!(concat!("../icons/", $file, ".svg")));)*
+    };
+}
+
+icons! {
+    ACTIVITY "activity"
+    BACK "back"
+    CARGO "cargo"
+    CHEVRON_DOWN "chevron-down"
+    CHEVRON_RIGHT "chevron-right"
+    CLAUDE "claude"
+    CODEX "codex"
+    DASHED "dashed"
+    DOCKER "docker"
+    FOLDER_PLUS "folder-plus"
+    FORWARD "forward"
+    GEMINI "gemini"
+    GIT "git"
+    GLOBE "globe"
+    NODE "node"
+    NVIM "nvim"
+    OPENCODE "opencode"
+    PANEL_LEFT "panel-left"
+    PANEL_RIGHT "panel-right"
+    PI "pi"
+    PLUS "plus"
+    PYTHON "python"
+    RELOAD "reload"
+    SPLIT_DOWN "split-down"
+    SPLIT_RIGHT "split-right"
+    TERMINAL "terminal"
+    VIM "vim"
+    X "x"
+}
+
+/// The icon of a program, by its name, in its own colour if it has one.
+pub(crate) fn of_program(name: &str) -> (&'static Icon, Option<Color>) {
+    let icon = match name {
+        "claude" | "claude-code" => return (&CLAUDE, Some(LOOK.claude)),
+        "codex" => return (&CODEX, Some(LOOK.accent)),
+        "opencode" => &OPENCODE,
+        "pi" => &PI,
+        "gemini" => &GEMINI,
+        "nvim" => &NVIM,
+        "vi" | "vim" | "vim.basic" => &VIM,
+        "git" | "lazygit" | "tig" | "gh" => &GIT,
+        "node" | "npm" | "pnpm" | "yarn" => &NODE,
+        "python" | "python3" | "uv" => &PYTHON,
+        "cargo" | "rustc" => &CARGO,
+        "docker" => &DOCKER,
+        "htop" | "btop" | "top" => &ACTIVITY,
+        "ssh" => &GLOBE,
+        _ => &TERMINAL,
+    };
+    (icon, None)
+}

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NAME</title>
+<body style="margin: 0; height: 100000px">
+<input autofocus style="position: absolute; left: 40px; top: 20px; width: 300px; height: 40px; font-size: 20px">
+<div id="box" style="position: absolute; left: 40px; top: 400px; width: 200px; height: 200px; background: teal"></div>
+<script>
+  // Tells the test server what happens here.
+  const log = (...words) => fetch("/log/" + encodeURIComponent(words.join(" ")));
+  log("loaded", "NAME");
+  document.querySelector("input").addEventListener("input", e => e.target.value.endsWith("q") ? close() : log("typed", "NAME", e.target.value));
+  addEventListener("wheel", e => log("wheel", "NAME", e.deltaX, e.deltaY, e.clientX, e.clientY, e.shiftKey), { passive: true });
+  // Titles faster than the app can take them in.
+  if ("NAME" === "titles") document.querySelector("input").addEventListener("input", () => {
+    for (let n = 0; n < 20000; n++) document.title = "titles " + n;
+    document.title = "titles";
+  });
+  if ("NAME" === "busy") requestAnimationFrame(function draw(at) {
+    box.style.transform = `translateX(${at / 5 % 600}px)`;
+    requestAnimationFrame(draw);
+  });
+</script>

@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Scroll test</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 820px; padding: 24px; background: #fff; color: #222 }
+  section { border: 1px solid #ccc; border-radius: 10px; margin: 16px 0; padding: 16px; box-shadow: 0 2px 8px #0002 }
+  .bar { height: 60px; border-radius: 8px }
+</style>
+<h1>Scroll test</h1>
+<main></main>
+<script>
+  fetch("/log/" + encodeURIComponent("scale " + devicePixelRatio));
+  // Long, mixed content that stays still by itself: every new frame comes from input.
+  const words = "agents terminals panes browser frames scroll input render layout engine window".split(" ");
+  document.querySelector("main").innerHTML = Array.from({ length: 3000 }, (_, i) =>
+    `<section><h2>Item ${i}</h2><div class="bar" style="background:linear-gradient(90deg,hsl(${i * 37 % 360} 70% 60%),hsl(${i * 53 % 360} 70% 40%))"></div><p>${Array.from({ length: 60 }, (_, j) => words[(i * 7 + j * 5) % words.length]).join(" ")}.</p></section>`).join("");
+</script>

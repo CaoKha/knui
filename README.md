@@ -1,22 +1,38 @@
 # knui
 
-A desktop app for running coding agents beside live web pages. See [BRIEF.md](BRIEF.md).
+A desktop app for running coding agents beside live web pages. See [BRIEF.md](BRIEF.md), and [DESIGN.md](DESIGN.md) for how it looks and its keys.
 
 ```sh
 scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
 . scripts/env.sh && scripts/gently.sh cargo build --release
+target/release/knui ~/some/project https://example.com   # opens both, beside what was open before
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, exit, reopen, sandbox, terminals, spaces, tabs, browse, soak <seconds>
+tests/run.sh agent                                  # a real Claude Code session, with your login
+tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own
 ```
 
-The web engine only runs with Chromium's sandbox on, which needs an AppArmor profile on Ubuntu. The profile only covers a folder named `knui` in your home folder. Install it once:
+The web engine only runs with Chromium's sandbox on, which needs an AppArmor profile on Ubuntu. The profile only covers a folder named `knui` in your home folder. Install it once, then check it:
 
 ```sh
 sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/knui-web
+tests/run.sh sandbox
 ```
+
+Pages save files in your downloads folder.
+
+## Not there yet
+
+
+- An address that redirects opens again as it was typed at the next start.
+- What you allow a site stays allowed: there is no list to take it back.
+- A link that opens a tab can't talk back to the page it came from. Windows can.
+- A page notices each click as if it lost the keyboard for a moment.
 
 ## The code
 
+- `crates/knui`: the app's window, made with Rune.
 - `crates/knui-core`: spaces, tabs, splits, panels and terminals, without any window. Its program `knui-server` runs the terminals as a service of systemd, so they outlive the app and a crash or an update of the server. `knui-server list` shows them.
 - `crates/knui-terminal`: a terminal without a window: what programs write in, the cells of the screen out.
 - `crates/knui-web`: the web engine, a process of its own that puts Chromium's windows inside the app's.
-- `crates/knui-wire`: what it and the app say to each other.
+- `crates/knui-wire`: what the two say to each other.

@@ -1,0 +1,65 @@
+# knui design
+
+One dark window, laid out as the Herdr T4 layout of herdr-app. The work fills it: everything around the panes stays quiet, and only an agent that needs you stands out.
+
+## Layout
+
+- **Top**, 40 high, instead of a title bar. What is free of it moves the window. The window's own buttons are at its end, or at its start on desktops that have them there.
+- **Sidebar**, 256 wide, at the left, with a line beside it. Its button at the top hides it, and then stands before the tabs. Spaces and agents each have half of the height.
+  - A **space** is 32 high: its first letter in its own colour, its name, and its git branch unless that is main, master or the name itself. Under the pointer the letter becomes a **×** that closes the space. If that ends a program, also one in the background of a shell, a question under the space names those programs first.
+  - An **agent** is 36 high: its program's icon, its name, its space, how long it has been in its state, and a mark. The groups are "Needs you", "Done", "Working" and "Idle", in this order. A click folds one, and "Idle" is folded at first. The agent on screen always shows.
+- **Tabs**, 24 high, in the top: icon, name and the most urgent mark. Under the pointer the icon becomes a **×** that closes the tab. A middle click closes it too. Without room, only its icon is left, and then the tabs scroll. At the end of the bar, before the button of the panel, a **+** with a menu: a terminal, and each coding agent that is installed. It opens in a tab of its own, in the folder of the space.
+- A **menu** is 220 wide, its lines 28 high: icon, name and keys. It is a window of its own, as a page would cover it. A right click in a page opens one at the pointer, with what Chromium offers there: names only, dim if they can't be used now, with lines between groups. The arrows and Enter pick, Escape or a press elsewhere closes it. Of the other keys, only those that it shows work meanwhile.
+- **Panes** are cards with corners of 8, split to the right or down, with 8 around and between them. Dragging a gap moves it. No pane gets less than a tenth of its split.
+- A terminal has a **head**, 28 high: icon, name and folder. Under the pointer it has buttons to split and close it.
+- With more than one pane, the head of those without the keyboard is dimmed.
+- **Panel**, 540 wide at first, at the right, with a line beside it. A button at the end of the tabs shows it, and moves into its head then. Dragging the gap before it makes it 360 wide or more, and leaves 360 to the panes. Each space has a panel of its own, and keeps what is open in it. Its tabs look like those of the panes, and the **+** after them offers a web page. An empty panel offers the same in its middle. Closing its last tab closes it. A space goes with its last terminal, and its panel with it.
+- A **page** is a card in the panel with a **bar**, 36 high: back, forward, reload and address, then the file it saves last, if any.
+- What a page **asks** (a permission, a dialog) is a line under its bar, one question at a time. It names the site first. Permissions leave the keyboard with the page, so nobody agrees by accident. A server's password goes into Chromium's own dialog, so the app never sees it.
+- A window that a page opens, to sign in for example, is a real **window** in the middle of the page, with its site in the title. A link that asks for a page of its own gets a tab after it.
+
+## Colours
+
+Catppuccin Macchiato, in `look.rs`. The window is `chrome`, a pane `surface`, a chosen line `raised`. Only spaces, a few programs, terminals and these marks have a colour:
+
+| Agent | Mark | Order |
+| --- | --- | --- |
+| blocked: needs an answer | yellow "!" | 1 |
+| error | red "!" | 1 |
+| done | green dot | 2 |
+| working | blue dashed ring | 3 |
+| idle | grey ring | 4 |
+
+## Type
+
+Inter: names at 14, everything beside them at 12, and what a page or the app says at 13. Terminals use JetBrainsMono Nerd Font at 12, or the system's monospaced font without it. A cell is whole pixels wide and high, and lines and blocks (U+2500 to U+259F) are drawn, not taken from the font, so they meet.
+
+Icons are 12 to 16, of one colour. `icons/LICENSES.md` says where they come from.
+
+## States
+
+- **No spaces:** what a space is, in one line, and a button that opens a folder.
+- **Loading:** the pane stays as it was, or empty. No spinner: a terminal opens in 20 ms.
+- **Ended or crashed:** what happened, in one line, and one button that starts it again.
+- **knui-server can't be reached:** one line over the panes. The panes stay, and it is tried again by itself.
+
+## Keys
+
+They work in a terminal, a page and everywhere else, so they stay clear of what programs use.
+
+| Keys | Do |
+| --- | --- |
+| Ctrl+Shift+N | open a folder as a space |
+| Ctrl+Shift+T | new tab with a terminal |
+| Ctrl+Shift+B | new page in the panel |
+| Ctrl+Shift+D, E | terminal to the right, below |
+| Ctrl+Shift+J, K | next, previous pane, and the page in the panel |
+| Ctrl+PageDown, PageUp | next, previous tab, or page while one has the keyboard |
+| Ctrl+Shift+PageDown, PageUp | next, previous space |
+| Ctrl+Shift+W | close the pane or page with the keyboard |
+| Ctrl+Shift+R | reload the page, or start an ended terminal again |
+| Ctrl+Shift+C, V | copy, paste in a terminal |
+| Ctrl+Shift+L | address of the page |
+| Ctrl+Shift+G | show or hide the panel |
+
+Shift with the mouse selects text and scrolls, also when the program uses the mouse.
