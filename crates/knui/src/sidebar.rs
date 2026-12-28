@@ -10,7 +10,7 @@ use crate::icons;
 use crate::look::{self, BADGE, HEADING, LETTER, LOOK, NAME, PLAIN, SMALL};
 use crate::shell::{self, State};
 use crate::under::{self, Under};
-use crate::view::{LINE, TOP, button, closer};
+use crate::view::{LINE, TOP, button};
 
 pub(crate) const WIDTH: f32 = 256.0;
 /// The heights of a heading, a space and an agent.
@@ -279,7 +279,6 @@ fn space_line(s: &State, space: &Space, chosen: bool) -> El {
     let (name, tabs) = (&space.name, space.tabs());
     let first = tabs[0].root().panes().next().map_or(0, |pane| pane.id.0);
     let focused = space.focused();
-    let close = move |s: &mut State, tx: &mut Tx| s.close_space(focused, &[], tx);
     // Nearly every space is on one of these, and a worktree has the name of its branch.
     let usual = |branch: &&str| !["main", "master", name].contains(branch);
     let branch = s.sidebar.branches.of(space.folder()).filter(usual);
@@ -291,8 +290,7 @@ fn space_line(s: &State, space: &Space, chosen: bool) -> El {
             .min_w(0.0)
     });
     line(format!("space-{first}"), SPACE, chosen)
-        .hover_group()
-        .child(closer(monogram(name), name, close))
+        .child(monogram(name))
         .child(
             text(name.clone())
                 .font(NAME)

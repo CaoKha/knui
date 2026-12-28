@@ -228,7 +228,7 @@ pub(crate) struct Label<'a> {
 }
 
 /// The sign of something. While the pointer is over what it stands for, it is the button that closes that.
-pub(crate) fn closer(sign: El, title: &str, close: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+fn closer(sign: El, title: &str, close: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let look = &*LOOK;
     let cross = row()
         .absolute(0.0, 0.0)

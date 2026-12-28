@@ -1,5 +1,5 @@
 """Drives the app on a private, invisible 3840x2160 GNOME display. Start it with run.sh."""
-import base64, contextlib, fcntl, json, os, pathlib, random, shutil, signal, socket, statistics, subprocess, sys, threading, time
+import base64, contextlib, fcntl, functools, json, os, pathlib, random, shutil, signal, socket, statistics, subprocess, sys, threading, time
 
 import gi
 gi.require_version("Gio", "2.0")
@@ -961,27 +961,32 @@ def tabs(pointer):
     pointer.key(ENTER)
     time.sleep(1)
     lines = [top + TOP + 32 + 4 + 33 * at + 16 for at in range(2)]
-    close = left + 8 + 8 + 8
-    click_at(pointer, close, lines[1])
+    shown = []
+    for line in lines:
+        click_at(pointer, left + 8 + 8 + 8, line)
+        time.sleep(0.5)
+        shown.append(layout()["shown"])
+    check(f"a press on the letter of a space shows it: {shown}, {names()}", shown == [0, 1] and len(names()) == 2)
+    deed(pointer, 1, "Close space")
     screenshot("closing")
     check(f"closing a space with a program asks first: {names()}", names() == ["first", "second"])
     answer = lines[1] + 16 + 1 + 8 + 15 + 8 + 12
     click_at(pointer, left + 256 - 8 - 8 - 70, answer)
     check(f"and Cancel keeps it: {names()}", names() == ["first", "second"] and len(programs()) == 2)
-    click_at(pointer, close, lines[1])
+    deed(pointer, 1, "Close space")
     click_at(pointer, left + 256 - 8 - 8 - 20, answer)
     wait_for("closed space", lambda: len(programs()) == 1, 5)
     check(f"and Close ends it: {names()}", names() == ["first"])
     pointer.type("sleep 100 &")
     pointer.key(ENTER)
     time.sleep(1)
-    click_at(pointer, close, lines[0])
+    deed(pointer, 0, "Close space")
     screenshot("closing-job")
     check(f"a program in the background counts too: {names()}", names() == ["first"])
     pointer.type("kill %1")
     pointer.key(ENTER)
     time.sleep(1)
-    click_at(pointer, close, lines[0])
+    deed(pointer, 0, "Close space")
     wait_for("last space", lambda: not programs(), 5)
     check(f"a space with waiting shells closes at once: {names()}", names() == [])
     screenshot("none")
@@ -1475,6 +1480,23 @@ def notices(pointer):
     gone("kill -9")
 
 
+def deed(pointer, space, name):
+    """Picks what a right click on a space offers. That one of a worktree is a file."""
+    left, top, _, _ = window()
+    folder = pathlib.Path(layout()["spaces"][space]["folder"])
+    # The folders of the tests are in the repository of Knui.
+    git = next(git for git in (folder / ".git" for folder in (folder, *folder.parents)) if git.exists())
+    offered = ["New worktree", "Open worktree", *(["Remove worktree"] if git.is_file() else []), "Close space"]
+    x, y = left + 60, top + TOP + 32 + 4 + 33 * space + 16
+    click_at(pointer, x, y, 0x111)
+    time.sleep(0.5)
+    # Each takes seconds.
+    if not (OUT / f"{SCENARIO}-{STAMP}-menu-{len(offered)}.png").exists():
+        screenshot(f"menu-{len(offered)}")
+    click_at(pointer, x + 60, y + 5 + 28 * offered.index(name) + 14)
+    time.sleep(0.5)
+
+
 def in_repository(pointer):
     """Opens a space of a folder and one of a repository, for what a right click on a space offers."""
     first, second = new_folder("first"), new_folder("second")
@@ -1495,27 +1517,14 @@ def in_repository(pointer):
     names = lambda: [space["name"] for space in layout()["spaces"]]
     left, top, _, _ = window()
 
-    def deed(space, name):
-        """Picks what a right click on a space offers. That one of a worktree is a file."""
-        git = pathlib.Path(layout()["spaces"][space]["folder"]) / ".git"
-        offered = (["New worktree", "Open worktree"] if git.exists() else []) + (["Remove worktree"] if git.is_file() else []) + ["Close space"]
-        x, y = left + 60, top + TOP + 32 + 4 + 33 * space + 16
-        click_at(pointer, x, y, 0x111)
-        time.sleep(0.5)
-        # Each takes seconds.
-        if not (OUT / f"{SCENARIO}-{STAMP}-menu-{len(offered)}.png").exists():
-            screenshot(f"menu-{len(offered)}")
-        click_at(pointer, x + 60, y + 5 + 28 * offered.index(name) + 14)
-        time.sleep(0.5)
-
     def open_other(space, number):
         """Opens a worktree from the list under a space."""
-        deed(space, "Open worktree")
+        deed(pointer, space, "Open worktree")
         click_at(pointer, left + 60, top + TOP + 32 + 4 + 33 * (space + 1) + 8 + 28 * number + 14)
         time.sleep(1.5)
         return names(), layout()["shown"]
 
-    return app, git, trees, names, deed, open_other
+    return app, git, trees, names, functools.partial(deed, pointer), open_other
 
 
 def worktrees(pointer):
@@ -1582,16 +1591,6 @@ def worktrees(pointer):
     three = ["first", "second", "fix-login"]
     opened = [open_other(1, 0), open_other(2, 0), open_other(1, 0)]
     check(f"a worktree that is there opens too, and only once: {opened}", opened == [(three, 2), (three, 1), (three, 2)])
-    pointer.move(left + 60, top + TOP + 32 + 4 + 16)
-    pointer.click()
-    time.sleep(0.5)
-    pointer.type("sleep 100")
-    pointer.key(ENTER)
-    time.sleep(1)
-    deed(0, "Close space")
-    time.sleep(0.5)
-    screenshot("asks")
-    check(f"but asks first if a program runs: {names()}", names() == three and len(programs()) == 3)
     app.kill()
     gone("kill -9")
 
