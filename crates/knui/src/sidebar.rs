@@ -131,6 +131,11 @@ pub(crate) fn most_urgent(agents: impl Iterator<Item = Activity>) -> Option<Acti
     agents.min_by_key(|activity| Group::of(*activity))
 }
 
+/// Whether an agent waits for the user.
+pub(crate) fn wants_user(activity: Activity) -> bool {
+    Group::of(activity) <= Group::Done
+}
+
 pub(crate) fn says(activity: Activity) -> &'static str {
     match activity {
         Activity::Blocked => "Needs an answer",

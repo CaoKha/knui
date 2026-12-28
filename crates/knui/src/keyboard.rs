@@ -10,7 +10,7 @@ use rune::raw_window_handle::{
 };
 use x11_dl::xlib::{
     AnyKey, AnyModifier, Button1Mask, Button2Mask, Button3Mask, Display, False, GrabModeAsync,
-    Window, XClassHint, Xlib,
+    Window, XA_WINDOW, XClassHint, Xlib,
 };
 
 /// The app's claim on the keys that its window gets. The desktop's own keys come first.
@@ -46,6 +46,11 @@ impl Keyboard {
     /// Whether a mouse button is down anywhere.
     pub(crate) fn is_pressed(&mut self, view: &NativeView) -> anyhow::Result<bool> {
         Ok(self.window(view)?.press().is_some())
+    }
+
+    /// Whether the user works in the app's window. Rune says no while a page in it has the keyboard.
+    pub(crate) fn is_in_front(&mut self, view: &NativeView) -> anyhow::Result<bool> {
+        Ok(self.window(view)?.is_in_front())
     }
 
     fn window(&mut self, view: &NativeView) -> anyhow::Result<&AppWindow> {
@@ -134,6 +139,35 @@ impl AppWindow {
             "the page is in no window of the app"
         );
         Ok(parent)
+    }
+
+    fn is_in_front(&self) -> bool {
+        let (mut kind, mut format, mut count, mut left) = (0, 0, 0, 0);
+        let mut data = ptr::null_mut();
+        // SAFETY: as above. X11 gives a list of 32 bit values as `Window`s, and Xlib frees it once.
+        unsafe {
+            let name = c"_NET_ACTIVE_WINDOW".as_ptr();
+            (self.xlib.XGetWindowProperty)(
+                self.display,
+                (self.xlib.XDefaultRootWindow)(self.display),
+                (self.xlib.XInternAtom)(self.display, name, False),
+                0,
+                1,
+                False,
+                XA_WINDOW,
+                &mut kind,
+                &mut format,
+                &mut count,
+                &mut left,
+                &mut data,
+            );
+            if data.is_null() {
+                return false;
+            }
+            let front = format == 32 && count == 1 && *data.cast::<Window>() == self.window;
+            (self.xlib.XFree)(data.cast());
+            front
+        }
     }
 
     /// Whether the pointer is over a page, if a mouse button is down.

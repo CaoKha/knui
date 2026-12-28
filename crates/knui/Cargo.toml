@@ -11,6 +11,7 @@ knui-core.workspace = true
 knui-wire.workspace = true
 rune.workspace = true
 rune-highlights.workspace = true
+rune-notify.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

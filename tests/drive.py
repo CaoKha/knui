@@ -1258,6 +1258,127 @@ cat {K}/tests/github.json
     gone("kill -9")
 
 
+def notices(pointer):
+    """Notifications of agents: only while the window is not in front, one for each agent, and a click shows it."""
+    def shown():
+        return json.loads(json.loads('"' + shell_eval("JSON.stringify(Main.messageTray.getSources().flatMap("
+                                                      "source => source.notifications.map(one => [one.title, one.body])))") + '"'))
+
+    def is_front():
+        return shell_eval("global.display.focus_window?.wm_class") == "knui"
+
+    def say(*states, ends=1000):
+        """The program in the shown terminal says these, one a second, after two seconds, and ends some seconds later."""
+        started = folder / "started"
+        started.unlink(missing_ok=True)
+        said = "; ".join(f"sleep 1; printf '\\033]7501;state={state}\\007'" for state in states)
+        (folder / "say").write_text(f"touch started; printf '\\033]0;Agent <1>\\007'; sleep 1; {said}; sleep {ends}")
+        pointer.type("sh say")
+        pointer.key(ENTER)
+        wait_for("agent", started.exists, 5)
+
+    def stop():
+        pointer.key(CTRL, ord("c"))
+        time.sleep(0.5)
+
+    def minimise():
+        shell_eval("global.display.focus_window.minimize()")
+        wait_for("no window in front", lambda: not is_front(), 5)
+
+    def come_back():
+        shell_eval("global.display.list_all_windows().find(window => window.wm_class == 'knui').activate(global.get_current_time())")
+        wait_for("window in front", is_front, 5)
+        time.sleep(0.5)
+    folder = new_folder("notices")
+    app = terminal(pointer, folder)
+    say("blocked")
+    time.sleep(3)
+    check(f"no notification with the window in front: {shown()}", shown() == [])
+    stop()
+    say("working", "blocked")
+    minimise()
+    time.sleep(1)
+    check(f"none for an agent that works: {shown()}", shown() == [])
+    wait_for("notification", shown, 5)
+    check(f"one for an agent that needs an answer: {shown()}", shown() == [["Agent <1>", "Needs an answer · notices"]])
+    come_back()
+    check(f"it goes when the user comes back: {shown()}", shown() == [])
+    stop()
+    say("blocked", "working", "done", "working")
+    minimise()
+    seen = []
+    until = time.time() + 7
+    while time.time() < until:
+        now = [said for _, said in shown()]
+        if seen[-1:] != [now]:
+            seen.append(now)
+        time.sleep(0.1)
+    check(f"it follows what the agent does: {seen}",
+          [now for now in seen if now] == [["Needs an answer · notices"], ["Done · notices"]] and seen[-1] == [])
+    come_back()
+    stop()
+    # The agent is in the first tab, and a second one is on screen.
+    say("working", "working", "working", "done")
+    first = layout()["spaces"][0]["tabs"][0]["focused"]
+    pointer.key(CTRL, SHIFT, ord("t"))
+    wait_for("second terminal", lambda: len(programs()) == 2, 5)
+    minimise()
+    wait_for("notification", shown, 10)
+    time.sleep(1)
+    screenshot("banner")
+    before = layout()["spaces"][0]
+    pointer.move(1900, 100)
+    pointer.move(1902, 100)
+    time.sleep(0.5)
+    pointer.click()
+    try:
+        wait_for("window in front", is_front, 5)
+    except SystemExit:
+        # GNOME loses the first press of the virtual mouse.
+        pointer.click()
+        wait_for("window in front", is_front, 5)
+    time.sleep(0.7)
+    after = layout()["spaces"][0]
+    check(f"a click shows its agent, and the notification goes: tab {before['shown']} to {after['shown']}, {shown()}",
+          (before["shown"], after["shown"]) == (1, 0) and after["tabs"][0]["focused"] == first and shown() == [])
+    screenshot("clicked")
+    stop()
+    say("blocked", ends=2)
+    minimise()
+    wait_for("notification", shown, 5)
+    wait_for("end of the notification", lambda: not shown(), 5)
+    check("a question goes when its agent ends", True)
+    come_back()
+    say("working", "working", "working", "working", "done")
+    pointer.key(CTRL, SHIFT, ord("b"))
+    pointer.type(f"{SITE}/page/still")
+    pointer.key(ENTER)
+    wait_for("page", page_processes, 5)
+    left, top = page_corner()
+    pointer.move(left + 100, top + 300)
+    pointer.click()
+    time.sleep(6)
+    states = activities()
+    check(f"no notification while the user is in a page: {shown()}, {states}", shown() == [] and "Done" in states)
+    pointer.key(CTRL, SHIFT, ord("j"))
+    time.sleep(0.5)
+    stop()
+    say("working", "working", "working", "done")
+    pointer.click()
+    other = start("other", sys.executable, "-c", "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk\n"
+                  "app = Gtk.Application(); app.connect('activate', lambda app: Gtk.ApplicationWindow(application=app, title='other').present()); app.run()")
+    wait_for("other window", lambda: shell_eval("global.display.focus_window?.title") == "other", 5)
+    wayland = shell_eval("global.display.focus_window.get_client_type()")
+    wait_for("notification", shown, 8)
+    check(f"one while the user is in another program's window (type {wayland}), with a page open here: {shown()}",
+          shown() == [["Agent <1>", "Done · notices"]] and wayland == "0")
+    other.kill()
+    come_back()
+    check(f"it goes, also when the page gets the keyboard: {shown()}", shown() == [])
+    app.kill()
+    gone("kill -9")
+
+
 def spaces(pointer):
     """Spaces, tabs and splits: they and their programs outlive the app, and agents show what they do."""
     say = "while read state; do printf '\\033]7501;state=%s\\007' $state; done"
@@ -1782,6 +1903,8 @@ def main():
         return panel(pointer, site.log)
     if SCENARIO == "spaces":
         return spaces(pointer)
+    if SCENARIO == "notices":
+        return notices(pointer)
     if SCENARIO == "agent":
         return agent(pointer)
     if SCENARIO == "all":

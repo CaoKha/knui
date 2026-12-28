@@ -19,9 +19,10 @@ use crate::icons;
 use crate::keyboard::Keyboard;
 use crate::look::LOOK;
 use crate::menu::{Choice, Menu, Menus, Offer, Pick as New};
+use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
-use crate::sidebar::{Closing, QUESTION, Sidebar};
+use crate::sidebar::{self, Closing, QUESTION, Sidebar};
 use crate::terminal::Terminals;
 use crate::view;
 use crate::web::{Asked, Change, Files, Page, PageMenu, Web, selected};
@@ -38,6 +39,7 @@ pub(crate) struct State {
     pub(crate) sidebar: Sidebar,
     pub(crate) panel: Panel,
     pub(crate) menus: Menus,
+    notices: Notices,
     /// A menu that opens once no mouse button is down, as a page keeps the mouse until then.
     next_menu: Option<PageMenu>,
     /// Whether the window has the keyboard. If not, a page would take it from another program.
@@ -126,6 +128,7 @@ impl State {
             terminals: Terminals::new(wake.clone()),
             panel: Panel::new(wake.clone()),
             menus: Menus::new(wake.clone()),
+            notices: Notices::new(),
             next_menu: None,
             web: Web::new(profile, downloads, wake),
             sidebar: Sidebar::default(),
@@ -240,6 +243,9 @@ impl State {
         // A press can take the keyboard from a page before it makes the window active.
         self.left(tx);
         self.menus.activate(active);
+        if active {
+            self.notices.clear();
+        }
         self.tell_terminals(tx);
         // Else another window has the keyboard, perhaps one that a page opened.
         let focused = self.focused_content(tx).filter(|_| active);
@@ -775,6 +781,26 @@ impl State {
         passed || read == Ok(true)
     }
 
+    fn is_in_front(&mut self) -> bool {
+        let page = self.web.a_window().filter(|_| !self.active);
+        page.map_or(self.active, |page| {
+            self.keyboard.is_in_front(page).unwrap_or_else(|error| {
+                eprintln!("knui: the window is taken for one in the background: {error}");
+                false
+            })
+        })
+    }
+
+    fn notify(&mut self) {
+        let Some(layout) = self.layout() else { return };
+        let mut news = self.notices.news(sidebar::agents(self, layout));
+        let outdated = self.notices.outdated(|pane| self.activity(pane));
+        if !news.is_empty() && self.is_in_front() {
+            news.clear(); // The user sees them in the window.
+        }
+        self.notices.update(news, outdated);
+    }
+
     /// Tells the panel where the user works. Returns whether that changed.
     fn follow_user(&mut self) -> bool {
         let Some(workspace) = self.core.workspace() else {
@@ -924,6 +950,7 @@ fn picked<T>(answer: Result<Option<T>, FileDialogError>) -> Option<T> {
 pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut changed = s.core.update();
     s.open_asked(tx);
+    s.notify();
     changed |= s.follow_user();
     match s.menus.update(tx) {
         Some(Choice::New(new)) => s.pick(new, tx),

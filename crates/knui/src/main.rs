@@ -11,6 +11,7 @@ mod keyboard;
 mod lines;
 mod look;
 mod menu;
+mod notices;
 mod page;
 mod panel;
 mod programs;
@@ -148,6 +149,7 @@ fn main() -> anyhow::Result<()> {
     let handle = app.handle();
     let at_window = app.handle();
     programs::prepare();
+    notices::prepare(app.handle());
     app.on_window(move |window| {
         let window = window.clone();
         at_window.update(move |s: &mut State, _| s.menus.bind(window));

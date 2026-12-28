@@ -12,6 +12,7 @@ knui-terminal = { path = "crates/knui-terminal" }
 knui-wire = { path = "crates/knui-wire" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["x11", "embedded-fonts", "native-file-dialog", "png"] }
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
 
 # Rune's patched dependencies, at the same commit.
 [patch.crates-io]
