@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use rustix::fs::{MemfdFlags, OFlags, memfd_create};
+use rustix::fs::{MemfdFlags, OFlags, SealFlags, fcntl_add_seals, memfd_create};
 use rustix::io::Errno;
 
 use crate::lines::{Lines, language};
@@ -437,7 +437,8 @@ pub(crate) fn command(patience: &str) -> Command {
 pub(crate) fn output(mut git: Command) -> Result<(Vec<u8>, bool), Problem> {
     let mut run = || -> io::Result<_> {
         // Not pipes: a program that a hook leaves running would keep them open.
-        let file = || memfd_create("knui-git", MemfdFlags::CLOEXEC).map(fs::File::from);
+        let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+        let file = || memfd_create("knui-git", flags).map(fs::File::from);
         let (mut said, mut wrong) = (file()?, file()?);
         git.stdout(said.try_clone()?).stderr(wrong.try_clone()?);
         let status = git.status()?;
@@ -448,7 +449,7 @@ pub(crate) fn output(mut git: Command) -> Result<(Vec<u8>, bool), Problem> {
         Some(0) => Ok((said, true)),
         Some(1) if wrong.is_empty() => Ok((said, false)),
         Some(124) => Err(Problem::Slow),
-        Some(126 | 127) => Err(Problem::NoProgram),
+        Some(126 | 127) if wrong.starts_with(b"timeout: ") => Err(Problem::NoProgram),
         _ => {
             let wrong = String::from_utf8_lossy(&wrong);
             Err(Problem::Said(wrong.trim().to_owned()))
@@ -458,6 +459,8 @@ pub(crate) fn output(mut git: Command) -> Result<(Vec<u8>, bool), Problem> {
 
 fn read_all(file: &mut fs::File) -> io::Result<Vec<u8>> {
     let mut all = Vec::new();
+    // Such a program could fill the memory.
+    fcntl_add_seals(&*file, SealFlags::WRITE)?;
     file.rewind()?;
     file.read_to_end(&mut all)?;
     Ok(all)

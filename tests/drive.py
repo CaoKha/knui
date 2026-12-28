@@ -1503,7 +1503,19 @@ def worktrees(pointer):
         screenshot(f"menu-{len(offered)}")
         click_at(pointer, x + 60, y + 5 + 28 * offered.index(name) + 14)
 
-    in_repository = "New worktree", "Close space"
+    def open_other(space, number):
+        """Opens a worktree from the list under a space."""
+        deed(space, "Open worktree", *in_repository)
+        time.sleep(0.5)
+        screenshot(f"others-{space}")
+        click_at(pointer, left + 60, top + TOP + 32 + 4 + 33 * (space + 1) + 8 + 28 * number + 14)
+        time.sleep(1.5)
+        return names(), layout()["shown"]
+
+    in_repository = "New worktree", "Open worktree", "Close space"
+    deed(1, "Open worktree", *in_repository)
+    time.sleep(0.5)
+    screenshot("none")
     deed(1, "New worktree", *in_repository)
     pointer.type("no good")
     screenshot("typed")
@@ -1558,6 +1570,9 @@ def worktrees(pointer):
     deed(2, "Close space", *in_repository)
     wait_for("closed space", lambda: len(programs()) == 2, 5)
     check(f"the menu of a space closes it: {names()}", names() == ["first", "second"])
+    three = ["first", "second", "fix-login"]
+    opened = [open_other(1, 0), open_other(2, 0), open_other(1, 0)]
+    check(f"a worktree that is there opens too, and only once: {opened}", opened == [(three, 2), (three, 1), (three, 2)])
     pointer.move(left + 60, top + TOP + 32 + 4 + 16)
     pointer.click()
     time.sleep(0.5)
@@ -1567,7 +1582,7 @@ def worktrees(pointer):
     deed(0, "Close space", "Close space")
     time.sleep(0.5)
     screenshot("asks")
-    check(f"but asks first if a program runs: {names()}", names() == ["first", "second"] and len(programs()) == 2)
+    check(f"but asks first if a program runs: {names()}", names() == three and len(programs()) == 3)
     app.kill()
     gone("kill -9")
 

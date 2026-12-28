@@ -47,6 +47,7 @@ pub(crate) enum Pick {
 #[derive(Clone, Copy)]
 pub(crate) enum Deed {
     NewWorktree,
+    OpenWorktree,
     Close,
 }
 
@@ -54,6 +55,7 @@ impl Deed {
     fn name(self) -> &'static str {
         match self {
             Self::NewWorktree => "New worktree",
+            Self::OpenWorktree => "Open worktree",
             Self::Close => "Close space",
         }
     }

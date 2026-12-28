@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::{env, thread};
 
+use knui_core::repository;
 use rune::Waker;
 
 use crate::git::{self, Problem};
@@ -29,15 +30,25 @@ pub(crate) struct Ticket(pub(crate) u32);
 pub(crate) enum Question {
     /// `branch` as the user typed it. A new one starts from what `beside` has.
     New { beside: PathBuf, branch: String },
+    /// Which others there are.
+    Others { beside: PathBuf },
 }
 
 pub(crate) struct Answer {
     pub(crate) ticket: Ticket,
-    pub(crate) found: Result<Found, Problem>,
+    pub(crate) found: Found,
 }
 
 pub(crate) enum Found {
-    New(New),
+    New(Result<New, Problem>),
+    Others(Result<Vec<Worktree>, Problem>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Worktree {
+    pub(crate) folder: String,
+    /// None if a commit is checked out without one.
+    pub(crate) branch: Option<String>,
 }
 
 /// A worktree that git made.
@@ -89,12 +100,13 @@ impl Worktrees {
 }
 
 impl Question {
-    fn answer(self) -> Result<Found, Problem> {
+    fn answer(self) -> Found {
         match self {
             Self::New { beside, branch } => {
                 let home = env::home_dir().unwrap_or_default();
-                add(&beside, &branch, &home.join(FOLDER)).map(Found::New)
+                Found::New(add(&beside, &branch, &home.join(FOLDER)))
             }
+            Self::Others { beside } => Found::Others(others(&beside)),
         }
     }
 }
@@ -181,6 +193,35 @@ impl<'a> Start<'a> {
             remote: remote.to_owned(),
         }
     }
+}
+
+/// All worktrees of the repository but the one that `beside` is in.
+fn others(beside: &Path) -> Result<Vec<Worktree>, Problem> {
+    let real = |folder: &Path| folder.canonicalize().ok();
+    let here = repository(beside).and_then(|(root, _)| real(root));
+    let mut all = parse(&run(beside, &["worktree", "list", "--porcelain", "-z"])?);
+    // git also names folders that are gone, and its own ones.
+    all.retain(|worktree| {
+        let folder = Path::new(&worktree.folder);
+        folder.join(".git").exists() && real(folder) != here
+    });
+    Ok(all)
+}
+
+/// Reads `git worktree list --porcelain -z`.
+fn parse(said: &str) -> Vec<Worktree> {
+    let entries = said.split("\0\0").filter_map(|entry| {
+        let mut lines = entry.split('\0');
+        let folder = lines.next()?.strip_prefix("worktree ")?.to_owned();
+        let mut branch = None;
+        for line in lines {
+            if let Some(name) = line.strip_prefix("branch refs/heads/") {
+                branch = Some(name.to_owned());
+            }
+        }
+        Some(Worktree { folder, branch })
+    });
+    entries.collect()
 }
 
 /// The name of a repository, by the folder that all its worktrees share.
@@ -296,7 +337,7 @@ mod tests {
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
         fs::write(
             &hook,
-            "#!/bin/sh\nsleep 20 &\necho no install >&2\nexit 1\n",
+            "#!/bin/sh\nsleep 20 &\necho no install >&2\nexit 127\n",
         )
         .unwrap();
         fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
@@ -328,6 +369,57 @@ mod tests {
         let several = Start::of("c", refs).unwrap_err().to_string();
         assert_eq!(several, "Several remotes have it. Type fork/c or other/c.");
         assert!(Start::of("-f", refs).is_err());
+    }
+
+    #[test]
+    fn the_others_are_those_that_are_there() {
+        let place = Place::new("others");
+        let main = place.main().to_str().unwrap().to_owned();
+        let [a, b, gone] = ["a", "b", "gone"].map(|branch| place.add(branch).unwrap());
+        run(Path::new(&b), &["checkout", "-q", "--detach"]).unwrap();
+        fs::remove_dir_all(&gone).unwrap();
+        let worktree = |folder: String, branch: Option<&str>| Worktree {
+            folder,
+            branch: branch.map(str::to_owned),
+        };
+        let from_main = others(&place.main().join("src")).unwrap();
+        let from_a = others(Path::new(&a)).unwrap();
+        assert_eq!(from_main, [worktree(a, Some("a")), worktree(b, None)]);
+        assert_eq!(from_a[0], worktree(main, Some("main")));
+    }
+
+    #[test]
+    fn what_git_keeps_for_itself_is_no_worktree() {
+        let place = Place::new("inner");
+        let at = |name: &str| place.0.join(name).to_str().unwrap().to_owned();
+        let folders = |beside: &str| {
+            let others = others(Path::new(&at(beside))).unwrap();
+            others.into_iter().map(|one| one.folder).collect::<Vec<_>>()
+        };
+        // The files of git are elsewhere, as those of a submodule are.
+        place.git(&["init", "-q", "--separate-git-dir", &at("git"), &at("apart")]);
+        assert_eq!(folders("apart"), [""; 0]);
+        // A folder of worktrees around the files of git.
+        place.git(&["clone", "-q", "--bare", ".", &at("around/.bare")]);
+        fs::write(at("around/.git"), "gitdir: ./.bare").unwrap();
+        let bare = at("around/.bare");
+        for name in ["a", "locked"] {
+            place.git(&[
+                "-C",
+                &bare,
+                "worktree",
+                "add",
+                "-q",
+                &at(&format!("around/{name}")),
+            ]);
+        }
+        assert_eq!(folders("around"), [at("around/a"), at("around/locked")]);
+        // Such as on a disk that is not there.
+        place.git(&["-C", &bare, "worktree", "lock", &at("around/locked")]);
+        fs::remove_dir_all(at("around/locked")).unwrap();
+        assert_eq!(folders("around"), [at("around/a")]);
+        std::os::unix::fs::symlink(at("around"), at("link")).unwrap();
+        assert_eq!(folders("link/a"), [""; 0]);
     }
 
     #[test]

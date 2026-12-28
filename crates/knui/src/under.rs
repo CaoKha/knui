@@ -1,16 +1,19 @@
 //! What shows under a space in the sidebar: a question, or what became of the answer.
 
-use knui_core::{Layout, PaneId, Space};
+use std::path::Path;
+
+use knui_core::{Layout, PaneId, Space, repository};
 use rune::{El, TextEdit, Tx, col, row, text};
 
+use crate::git::Problem;
 use crate::look::{LOOK, SMALL};
 use crate::menu::Deed;
 use crate::page::field;
 use crate::shell::{Part, State};
 use crate::view::{LINE, word};
-use crate::worktree::{Answer, Found, New, Question, Ticket};
+use crate::worktree::{Answer, Found, New, Question, Ticket, Worktree};
 
-/// The height of the field for a branch.
+/// The height of a branch, and of the field for one.
 const BRANCH: f32 = 28.0;
 
 pub(crate) struct Under {
@@ -33,6 +36,10 @@ pub(crate) enum Asks {
     Close(Vec<String>),
     /// For the branch of a new worktree.
     Branch(Box<TextEdit>),
+    /// Nothing yet, until git answers this.
+    Later(Ticket),
+    /// Which of the repository's other worktrees to open.
+    Others(Vec<Worktree>),
 }
 
 impl Under {
@@ -114,7 +121,9 @@ impl State {
         let mut under = self.sidebar.under.iter_mut();
         under.find_map(|under| match &mut under.shows {
             Shows::Asks(Asks::Branch(edit)) => Some(&mut **edit),
-            Shows::Asks(Asks::Close(_)) | Shows::Makes(_) | Shows::Failed(..) => None,
+            Shows::Asks(Asks::Close(_) | Asks::Later(_) | Asks::Others(_))
+            | Shows::Makes(_)
+            | Shows::Failed(..) => None,
         })
     }
 
@@ -145,6 +154,13 @@ impl State {
                 let asks = Asks::Branch(Box::default());
                 self.put_under(pane, Shows::Asks(asks), tx);
             }
+            Deed::OpenWorktree => {
+                let space = self.layout().and_then(|layout| layout.space_of(pane));
+                if let Some(beside) = space.map(|space| space.folder().to_owned()) {
+                    let ticket = self.worktrees.ask(Question::Others { beside });
+                    self.put_under(pane, Shows::Asks(Asks::Later(ticket)), tx);
+                }
+            }
             Deed::Close => self.close_space(pane, &[], tx),
         }
     }
@@ -170,6 +186,23 @@ impl State {
         }
     }
 
+    /// Goes to the space of a worktree, or opens one.
+    fn open_worktree(&mut self, folder: &str, tx: &mut Tx) {
+        self.withdraw(tx);
+        // The path to the folder of a space can have links.
+        let real = |folder: &Path| folder.canonicalize().ok();
+        let wanted = real(Path::new(folder));
+        let mut spaces = self.layout().into_iter().flat_map(Layout::spaces);
+        let space = spaces.find(|space| {
+            let root = repository(space.folder());
+            wanted.is_some() && root.and_then(|(root, _)| real(root)) == wanted
+        });
+        match space.map(Space::focused) {
+            Some(pane) => self.go(pane, tx),
+            None => self.open_folder(folder.to_owned(), tx),
+        }
+    }
+
     /// Takes in what git did. Returns whether there was something.
     pub(crate) fn hear_git(&mut self, tx: &mut Tx) -> bool {
         let Some(Answer { ticket, found }) = self.worktrees.answer() else {
@@ -178,27 +211,40 @@ impl State {
         // Perhaps there is another one.
         tx.request_poll();
         let mut under = self.sidebar.under.iter();
-        let waits =
-            under.position(|under| matches!(&under.shows, Shows::Makes(its) if *its == ticket));
+        let waits = under.position(|under| match &under.shows {
+            Shows::Makes(its) | Shows::Asks(Asks::Later(its)) => *its == ticket,
+            Shows::Asks(_) | Shows::Failed(..) => false,
+        });
         let waits = waits.map(|at| self.sidebar.under.remove(at));
-        let space = waits.and_then(|under| Some(under.space(self.layout()?)?.focused()));
-        // The space can be closed by now.
-        let pane = space.or_else(|| self.chosen());
-        let failed = match found {
-            Ok(Found::New(New { folder, but })) => {
+        let pane = waits.and_then(|under| Some(under.space(self.layout()?)?.focused()));
+        match (found, pane) {
+            (Found::New(Ok(New { folder, but })), _) => {
                 self.open_folder(folder, tx);
-                but
+                if let Some(why) = but {
+                    self.put_failed(pane, ticket, &why, tx);
+                }
             }
-            Err(problem) => Some(problem),
-        };
-        match (pane, failed) {
-            (Some(pane), Some(why)) => {
-                self.put_under(pane, Shows::Failed(ticket, why.to_string()), tx);
+            (Found::New(Err(why)), _) => self.put_failed(pane, ticket, &why, tx),
+            (Found::Others(Ok(others)), Some(pane)) => {
+                let shows = match others.is_empty() {
+                    true => Shows::Failed(ticket, "There is no other worktree.".to_owned()),
+                    false => Shows::Asks(Asks::Others(others)),
+                };
+                self.put_under(pane, shows, tx);
             }
-            (None, Some(why)) => eprintln!("knui: no worktree: {why}"),
-            (_, None) => {}
+            (Found::Others(Err(why)), Some(_)) => self.put_failed(pane, ticket, &why, tx),
+            // The user turned to something else.
+            (Found::Others(_), None) => {}
         }
         true
+    }
+
+    /// Shows what went wrong under the space of a pane. If that is closed, the shown one has to do.
+    fn put_failed(&mut self, pane: Option<PaneId>, ticket: Ticket, why: &Problem, tx: &mut Tx) {
+        match pane.or_else(|| self.chosen()) {
+            Some(pane) => self.put_under(pane, Shows::Failed(ticket, why.to_string()), tx),
+            None => eprintln!("knui: no worktree: {why}"),
+        }
     }
 }
 
@@ -217,6 +263,12 @@ pub(crate) fn under(under: &Under) -> El {
         Shows::Asks(Asks::Branch(edit)) => {
             area.children(under.panes.first().map(|pane| branch_field(*pane, edit)))
         }
+        Shows::Asks(Asks::Later(_)) => area
+            .child(said("Git is looking …").color(LOOK.dim))
+            .child(answers([word("Cancel", State::withdraw)])),
+        Shows::Asks(Asks::Others(others)) => area
+            .child(col().w_full().children(others.iter().map(other)))
+            .child(answers([word("Cancel", State::withdraw)])),
         Shows::Makes(_) => area.child(said("Making the worktree …").color(LOOK.dim)),
         Shows::Failed(ticket, why) => {
             let ticket = *ticket;
@@ -228,6 +280,28 @@ pub(crate) fn under(under: &Under) -> El {
             area.child(said(why)).child(answers([word("OK", hide)]))
         }
     }
+}
+
+fn other(Worktree { folder, branch }: &Worktree) -> El {
+    let name = branch.clone();
+    let name = name.unwrap_or_else(|| knui_core::name(folder));
+    let open = folder.clone();
+    row()
+        .key(format!("worktree-{folder}"))
+        .w_full()
+        .h(BRANCH)
+        .px(8.0)
+        .center_y()
+        .radius(6.0)
+        .hover_fill(LOOK.surface)
+        .child(
+            text(name)
+                .font(SMALL)
+                .color(LOOK.text)
+                .truncate()
+                .min_w(0.0),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_worktree(&open, tx))
 }
 
 fn answers<const COUNT: usize>(answers: [El; COUNT]) -> El {

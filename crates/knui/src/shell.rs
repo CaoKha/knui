@@ -635,8 +635,8 @@ impl State {
         self.close_menu();
         let space = self.layout().and_then(|layout| layout.space_of(pane));
         let repository = space.and_then(|space| repository(space.folder()));
-        let deeds = repository.map(|_| Deed::NewWorktree);
-        let deeds = deeds.into_iter().chain([Deed::Close]).collect();
+        let deeds = repository.map(|_| [Deed::NewWorktree, Deed::OpenWorktree]);
+        let deeds = deeds.into_iter().flatten().chain([Deed::Close]).collect();
         self.menus.open_space(pane, deeds, at, tx.scale());
     }
 
