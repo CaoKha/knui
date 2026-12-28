@@ -50,9 +50,13 @@ impl App {
     }
 
     pub fn connect_with(palette: Palette) -> Self {
+        Self::greet(&hello(palette))
+    }
+
+    pub fn greet(hello: &Hello) -> Self {
         let mut stream = UnixStream::connect(wire::socket()).unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        wire::send(&mut stream, &hello(palette)).unwrap();
+        wire::send(&mut stream, hello).unwrap();
         let ToApp::Welcome {
             layout,
             unreadable,

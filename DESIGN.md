@@ -60,6 +60,7 @@ Icons are 12 to 16, of one colour. `icons/LICENSES.md` says where they come from
 - **Ended or crashed:** what happened, in one line, and one button that starts it again.
 - **No changes:** "Nothing changed", or why it isn't known, in one line: no repository, or what `git` says. A file without lines says why: not text, or too much to show.
 - **No lists:** why, in one line: no repository, no `gh`, or what `gh` says. Lists of before stay under it. GitHub is asked again every minute, when the branch changes, and by the button, but only while a list shows and the window is in front.
+- **After the computer was off:** each agent starts again by itself, in the shell it ran in, which shows the line that does so. If it can't, it says why there.
 - **knui-server can't be reached:** one line over the panes. The panes stay, and it is tried again by itself.
 
 ## Keys

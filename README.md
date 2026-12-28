@@ -26,6 +26,8 @@ install -Dm 644 packaging/knui.svg ~/.local/share/icons/hicolor/scalable/apps/kn
 sed "s|^Exec=.*|Exec=$PWD/target/release/knui|" packaging/knui.desktop > ~/.local/share/applications/knui.desktop
 ```
 
+When the computer was off, each shell opens where it was, and Claude Code, Codex and Pi go on with their conversation in it. Options that they were started with only count again if the agent keeps them itself. OpenCode doesn't say what its conversation is, so it isn't started again. If you type before the shell shows its prompt, or use a shell without its own line editor, such as dash, the conversation waits for the next time.
+
 Pages save files in your downloads folder. The panel reads changes with `git`, and pull requests and issues with [`gh`](https://cli.github.com) and its login, from the host that `gh` uses by default. Their pages open in the app's own browser, so for private repositories sign in to GitHub there once.
 
 ## Not there yet

@@ -1511,16 +1511,44 @@ def spaces(pointer):
 
 
 def agent(pointer):
-    app = terminal(pointer, new_folder("agent"))
+    folder = new_folder("agent")
+    app = terminal(pointer, folder)
     run_agent(pointer)
+    before = only_agent()
     app.kill()
     gone("kill -9")
+    # Without systemd the programs end with the server, as when the computer turns off.
+    for pid, _ in test_processes("knui-server"):
+        os.kill(pid, signal.SIGKILL)
+    wait_for("end of the agent", lambda: not pathlib.Path(f"/proc/{before['pid']}").exists(), 10)
+    app = terminal(pointer, folder)
+    wait_for("the agent", lambda: only_agent() and activities() == ["Idle"], 20)
+    time.sleep(1)
+    screenshot("again")
+    after = only_agent()
+    running = pathlib.Path(f"/proc/{after['pid']}/cmdline").read_text().split("\0")
+    check(f"after the computer was off it goes on: {after['command']}", after["command"] == before["command"] == [pathlib.Path(running[0]).name, *running[1:-1]])
+    app.kill()
+    gone("kill -9")
+
+
+def only_agent():
+    """The agent that knui would start again."""
+    [terminal] = server_list().values()
+    return terminal["agent"]
 
 
 def run_agent(pointer):
     """A real Claude Code session shows what it does. Uses the login of whoever runs this, for one short task."""
     status = lambda: activities()[0]
-    pointer.type(f"HOME={pathlib.Path(os.path.expanduser('~' + os.environ['USER']))} claude --model haiku")
+    # Its settings and login are the user's. It must not update itself: it would put that in this run's folder.
+    home = pathlib.Path(os.path.expanduser("~" + os.environ["USER"]))
+    ours = new_folder("programs") / "claude"
+    ours.write_text(f"#!/bin/sh\nunset XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME\nHOME={home} DISABLE_AUTOUPDATER=1 exec {shutil.which('claude')} \"$@\"\n")
+    ours.chmod(0o755)
+    settings = ours.parents[1] / ".bashrc"
+    settings.write_text(f"PATH={ours.parent}:$PATH\n")
+    pointer.type(f". {settings}; claude --model haiku")
     pointer.key(ENTER)
     time.sleep(6)
     screenshot("asks")

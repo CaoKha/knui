@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -19,6 +20,7 @@ use rustix::process::{
 use rustix::pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt};
 use rustix::termios::{Winsize, tcgetpgrp, tcgetsid, tcgetwinsize, tcsetwinsize};
 
+use super::agent;
 use super::keeper::Keep;
 use crate::Size;
 use crate::wire::Foreground;
@@ -68,29 +70,37 @@ struct PidfdInfo {
     status: i32,
 }
 
-/// What a pane runs: its command, or the user's shell if that is empty. An error says what is missing.
-pub(super) fn command(
-    words: &[String],
-    folder: &str,
-    session: &BTreeMap<String, String>,
-    keep: Option<&Keep>,
-) -> Result<Command, String> {
-    let variable = |name: &str| match session.get(name) {
+/// A variable of the session, which counts more than those of the server.
+fn variable(session: &BTreeMap<String, String>, name: &str) -> Option<OsString> {
+    match session.get(name) {
         Some(value) => Some(value.into()),
         None => env::var_os(name),
-    };
+    }
+}
+
+/// The user's shell.
+pub(super) fn shell(session: &BTreeMap<String, String>) -> OsString {
+    let shell = variable(session, "SHELL").filter(|shell| !shell.is_empty());
+    shell.unwrap_or_else(|| "/bin/sh".into())
+}
+
+/// What a pane runs: these words, or the user's shell if there are none. An error says what is missing.
+pub(super) fn command(
+    words: &[OsString],
+    folder: &str,
+    session: &BTreeMap<String, String>,
+    token: &str,
+    keep: Option<&Keep>,
+) -> Result<Command, String> {
     let (program, arguments) = match words {
-        [program, arguments @ ..] => (program.into(), arguments),
-        [] => {
-            let shell = variable("SHELL").filter(|shell| !shell.is_empty());
-            (shell.unwrap_or_else(|| "/bin/sh".into()), words)
-        }
+        [program, arguments @ ..] => (program.clone(), arguments),
+        [] => (shell(session), words),
     };
     let folder = Path::new(folder);
     if !folder.is_dir() {
         return Err(format!("there is no folder {}", folder.display()));
     }
-    let path = variable("PATH").unwrap_or_default();
+    let path = variable(session, "PATH").unwrap_or_default();
     let mut places = env::split_paths(&path);
     let is_there = match program.as_encoded_bytes().contains(&b'/') {
         true => folder.join(&program).is_file(),
@@ -113,6 +123,7 @@ pub(super) fn command(
     }
     command
         .envs(session)
+        .env(agent::TOKEN, token)
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .env("TERM_PROGRAM", knui_terminal::NAME)

@@ -217,6 +217,10 @@ impl Screen {
         self.terminal.take_report()
     }
 
+    pub(crate) fn take_resume(&mut self) -> Option<String> {
+        self.terminal.take_resume()
+    }
+
     pub(crate) fn resize(&mut self, size: Size) {
         self.follow();
         let screen = self.terminal.top().screen;

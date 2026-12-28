@@ -30,6 +30,8 @@ const KIND: &str = "\x1b[?62;22;52c";
 
 /// How many characters of a title are kept.
 const LONGEST_TITLE: usize = 1024;
+/// How long a report of how to go on with a program can be. The protocol asks for 2 KB at least.
+const LONGEST_RESUME: usize = 8 << 10;
 /// It can be saved at any moment, and goes on as if nothing happened.
 #[derive(Serialize, Deserialize)]
 pub struct Terminal {
@@ -74,6 +76,7 @@ struct State {
     copied: Option<String>,
     title: Option<String>,
     report: Option<Report>,
+    resume: Option<String>,
 }
 
 /// The rows that scroll: at least two, or the whole screen.
@@ -116,6 +119,7 @@ impl Terminal {
                 copied: None,
                 title: None,
                 report: None,
+                resume: None,
             },
         }
     }
@@ -251,6 +255,12 @@ impl Terminal {
     /// The last thing that the program said about what it is doing, if it did since the last call.
     pub fn take_report(&mut self) -> Option<Report> {
         self.state.report.take()
+    }
+
+    /// The last report of the Program Resume Protocol, if there was one since the last call: what follows
+    /// `OSC 7577;`. Any text can have one, so the token in it still has to be checked.
+    pub fn take_resume(&mut self) -> Option<String> {
+        self.state.resume.take()
     }
 }
 
@@ -983,6 +993,11 @@ impl Sink for State {
                 }
                 Some(Err(_)) | None => {}
             },
+            b"7577" if text.len() <= LONGEST_RESUME => {
+                if let Some(Ok(report)) = text.get(5..).map(str::from_utf8) {
+                    self.resume = Some(report.to_owned());
+                }
+            }
             _ => {}
         }
     }

@@ -12,7 +12,7 @@ trap 'systemctl --user stop "$unit.scope" 2>/dev/null || true' EXIT
 run=$K/.local/r
 # Empty each time: Chromium offers what earlier runs typed, over the page, and the app opens the
 # earlier panes. The shell's settings are of the panel's test.
-rm -rf "$run/d/knui" "$run/s/knui" "$run/h/.bash_profile"
+rm -rf "$run/d/knui" "$run/s/knui" "$run/h/.bash_profile" "$run/h/.bashrc"
 mkdir -p "$run"/{h,rt,c,s,d,f} && chmod 700 "$run/rt"
 systemd-run --user --scope --quiet --unit="$unit" -p MemoryMax=5G -p MemorySwapMax=0 -p TasksMax=2000 \
   env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u GNOME_SETUP_DISPLAY \
