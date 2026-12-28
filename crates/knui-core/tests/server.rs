@@ -400,14 +400,20 @@ fn restarts(mut app: App, server: Server, folder: &Path, layout: &Path) -> Serve
     drop(server);
 
     fs::write(layout, "{ this is no layout").unwrap();
+    let folders = serde_json::json!({ "0": last }).to_string();
+    fs::write(layout.with_file_name("folders.json"), folders).unwrap();
     let server = Server::start();
-    let app = App::connect();
+    let mut app = App::connect();
     assert_eq!(app.layout, Layout::default());
     let aside = layout.with_file_name("layout-unreadable.json");
-    let why = app.unreadable.unwrap();
+    let why = app.unreadable.take().unwrap();
     assert!(why.contains(aside.to_str().unwrap()), "{why}");
     assert_eq!(fs::read_to_string(aside).unwrap(), "{ this is no layout");
-    println!("PASS: the layout stays, and one that can't be read is set aside");
+    let shell = app.open(folder, Vec::new());
+    assert_eq!(shell, PaneId(0));
+    app.wait_for("folder", |app| works_in(app, shell, folder));
+    app.close(shell);
+    println!("PASS: the layout stays, and one that can't be read is set aside, with its folders");
     server
 }
 

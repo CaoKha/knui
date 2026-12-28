@@ -139,21 +139,12 @@ impl Console {
         self.screen.answers()
     }
 
-    /// Whether the program takes pasted text as a whole.
-    pub(crate) fn bracketed_paste(&self) -> bool {
-        self.screen.modes().bracketed_paste
-    }
-
     pub(crate) fn take_title(&mut self) -> Option<String> {
         self.screen.take_title()
     }
 
     pub(crate) fn take_report(&mut self) -> Option<Report> {
         self.screen.take_report()
-    }
-
-    pub(crate) fn take_resume(&mut self) -> Option<String> {
-        self.screen.take_resume()
     }
 
     /// Nothing more will come from the program.

@@ -1,7 +1,6 @@
 //! knui-server: runs the terminals and keeps the layout. This thread answers the app, and each terminal
 //! has one of its own.
 
-mod agent;
 mod keeper;
 mod link;
 mod memory;
@@ -13,15 +12,13 @@ mod systemd;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
-use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -32,7 +29,6 @@ use rustix::event::PollFlags;
 use crate::launch;
 use crate::wire::{self, FromApp, Hello, State, Terminal, Terminals, ToApp};
 use crate::{Palette, PaneId, Size};
-use agent::Reports;
 use keeper::Keep;
 use link::Link;
 use post::{Inbox, Post, post, wait};
@@ -50,8 +46,6 @@ struct Server {
     post: Post<Event>,
     /// None if it wasn't systemd that started the server.
     systemd: Option<Arc<Systemd>>,
-    /// The file of this program.
-    program: PathBuf,
     store: Store,
     saved: Saved,
     terminals: BTreeMap<PaneId, Entry>,
@@ -133,7 +127,6 @@ pub fn serve() -> anyhow::Result<()> {
         events,
         post,
         systemd,
-        program: env::current_exe()?,
         store,
         saved,
         terminals: BTreeMap::new(),
@@ -157,8 +150,7 @@ impl Server {
     /// Takes over the terminals of the last server. The app only hears of them once their state is known.
     fn go_on(&mut self, kept: Vec<(PaneId, keeper::Kept)>) -> io::Result<()> {
         for (pane, kept) in kept {
-            let agent = self.store.running(pane).cloned();
-            let runner = runner::start(pane, Origin::Kept(kept, agent), self.post.clone())?;
+            let runner = runner::start(pane, Origin::Kept(kept), self.post.clone())?;
             self.terminals.insert(pane, Entry::new(runner));
         }
         while self.terminals.values().any(Entry::is_starting) {
@@ -238,10 +230,6 @@ impl Server {
                 // Until it is read.
                 self.unknown.push(link);
             }
-            Ok(Some(Hello::Resume(pane))) => {
-                link.send(&self.store.ask(pane));
-                self.unknown.push(link);
-            }
             Ok(Some(Hello::App { session, palette })) => {
                 // The last app can have said more before it went.
                 self.hear();
@@ -288,7 +276,7 @@ impl Server {
                 FromApp::Restart(pane) => {
                     // Its pane is still in the layout, so it starts again once it is gone.
                     if let Some(entry) = self.terminals.get_mut(&pane)
-                        && entry.terminal.is_over()
+                        && entry.is_over()
                     {
                         entry.close();
                     }
@@ -314,7 +302,6 @@ impl Server {
                 if let Some(folder) = terminal.shell_folder() {
                     self.store.visit(pane, folder);
                 }
-                self.store.follow(pane, &terminal);
                 entry.terminal = terminal;
                 Some(pane)
             }
@@ -336,28 +323,9 @@ impl Server {
             if self.terminals.contains_key(&pane) {
                 continue;
             }
-            let reports = match Reports::new() {
-                Ok(reports) => reports,
-                Err(error) => {
-                    eprintln!("knui-server: can't make a token for {pane:?}: {error}");
-                    continue;
-                }
-            };
-            let resumes = self.store.starts(pane);
-            let line = resumes.then(|| resume_line(&self.program, pane));
             // The user's shell opens where the last one was, also after the computer was off.
             let last = self.store.last(pane).filter(|_| command.is_empty());
             let folder = last.unwrap_or(folder);
-            let (words, typed) = match line {
-                // The shell can suspend the agent, and is there when it ends.
-                Some(line) if command.is_empty() => (Vec::new(), Some(format!(" {line}\r"))),
-                Some(line) => {
-                    let line = format!("exec {line}");
-                    let shell = program::shell(&start.session);
-                    (vec![shell, "-lic".into(), line.into()], None)
-                }
-                None => (command.iter().map(OsString::from).collect(), None),
-            };
             let keep = self.systemd.as_ref();
             let keep = keep.map(|systemd| Keep::new(systemd, pane));
             let origin = Origin::New(Box::new(New {
@@ -366,15 +334,7 @@ impl Server {
                     folder: folder.to_owned(),
                     ..Terminal::default()
                 },
-                command: program::command(
-                    &words,
-                    folder,
-                    &start.session,
-                    reports.token(),
-                    keep.as_ref(),
-                ),
-                reports,
-                typed,
+                command: program::command(command, folder, &start.session, keep.as_ref()),
                 palette: start.palette.clone(),
                 keep,
             }));
@@ -430,13 +390,6 @@ fn save(store: &mut Store, text: String) -> anyhow::Result<Saved> {
     })
 }
 
-/// What a shell runs to go on with the agent of a pane. The command of the agent isn't in it, as a shell
-/// would read more into that.
-fn resume_line(program: &Path, pane: PaneId) -> String {
-    let program = program.display().to_string().replace('\'', r"'\''");
-    format!("'{program}' resume {}", pane.0)
-}
-
 impl Entry {
     fn new(runner: Post<Order>) -> Self {
         Self {
@@ -451,6 +404,11 @@ impl Entry {
         self.terminal.state == State::Starting
     }
 
+    /// Whether nothing runs in it.
+    fn is_over(&self) -> bool {
+        matches!(self.terminal.state, State::Ended { .. } | State::Failed(_))
+    }
+
     fn close(&mut self) {
         if !mem::replace(&mut self.closing, true) {
             self.runner.send(Order::Close);
@@ -459,11 +417,6 @@ impl Entry {
 }
 
 impl Terminal {
-    /// Whether nothing runs in it.
-    fn is_over(&self) -> bool {
-        matches!(self.state, State::Ended { .. } | State::Failed(_))
-    }
-
     /// Where the user's shell is, while it waits for a command.
     fn shell_folder(&self) -> Option<&str> {
         let front = self.foreground.as_ref()?;

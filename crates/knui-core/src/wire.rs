@@ -30,8 +30,6 @@ pub enum Hello {
     View { pane: PaneId, size: Size },
     /// Asks for all terminals once, as a [`Terminals`]. The app stays the app.
     List,
-    /// Asks once for the agent that the shell of this pane has to go on with, as an `Option<Agent>`.
-    Resume(PaneId),
 }
 
 pub type Terminals<'a> = BTreeMap<PaneId, Cow<'a, Terminal>>;
@@ -82,7 +80,6 @@ pub struct Terminal {
     pub status: Option<Status>,
     pub title: String,
     pub foreground: Option<Foreground>,
-    pub agent: Option<Box<Agent>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,17 +103,6 @@ pub struct Foreground {
     pub pid: u32,
     pub name: String,
     pub folder: PathBuf,
-}
-
-/// A program that can go on with its conversation after the computer was off.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Agent {
-    pub pid: u32,
-    /// In ticks since the computer started. Another process can get the same number later.
-    pub started: u64,
-    /// What goes on with it, and where that has to start.
-    pub command: Vec<String>,
-    pub folder: String,
 }
 
 /// Only this user can open what is in there.

@@ -15,14 +15,13 @@ use knui_terminal::Report;
 use rustix::event::PollFlags;
 
 use super::Event;
-use super::agent::{self, Reports};
 use super::keeper::{Keep, Keeper, Kept};
 use super::link::{Link, flush, is_for_later, unsent};
 use super::memory::{Found, Note, Record, records};
 use super::post::{Inbox, Post, post, wait};
 use super::program::{self, Program};
 use crate::console::Console;
-use crate::wire::{Agent, FromView, State, Terminal};
+use crate::wire::{FromView, State, Terminal};
 use crate::{Colour, Input, Palette, PaneId, Size};
 
 /// The size until somebody looks at it.
@@ -62,8 +61,8 @@ pub(super) enum Order {
 
 pub(super) enum Origin {
     New(Box<New>),
-    /// An earlier server started it, and maybe this agent ran there.
-    Kept(Kept, Option<Agent>),
+    /// An earlier server started it.
+    Kept(Kept),
 }
 
 pub(super) struct New {
@@ -71,9 +70,6 @@ pub(super) struct New {
     pub(super) terminal: Terminal,
     /// Or what is missing for it.
     pub(super) command: Result<Command, String>,
-    pub(super) reports: Reports,
-    /// For the shell, once it waits for a command.
-    pub(super) typed: Option<String>,
     pub(super) palette: Palette,
     /// None without systemd.
     pub(super) keep: Option<Keep>,
@@ -91,9 +87,6 @@ struct Runner {
     program: Option<Program>,
     /// None without systemd. Then the program ends with the server.
     keeper: Option<Keeper>,
-    /// None if the program has no token. Then no report counts.
-    reports: Option<Reports>,
-    typed: Option<String>,
     /// What the program hasn't read yet.
     input: VecDeque<u8>,
     console: Console,
@@ -136,8 +129,6 @@ impl Runner {
             terminal: Terminal::default(),
             program: None,
             keeper: None,
-            reports: None,
-            typed: None,
             input: VecDeque::new(),
             console: Console::new(SIZE, Palette::default()),
             view: None,
@@ -153,13 +144,10 @@ impl Runner {
                 let New {
                     terminal,
                     command,
-                    reports,
-                    typed,
                     palette,
                     keep,
                 } = *new;
                 self.terminal = terminal;
-                (self.reports, self.typed) = (Some(reports), typed);
                 self.console = Console::new(SIZE, palette);
                 let started = command.and_then(|command| {
                     let started = self.begin(command, keep);
@@ -169,8 +157,8 @@ impl Runner {
                     self.change(|terminal| terminal.state = State::Failed(why));
                 }
             }
-            Origin::Kept(kept, agent) => {
-                if let Err(error) = self.go_on(kept, agent) {
+            Origin::Kept(kept) => {
+                if let Err(error) = self.go_on(kept) {
                     let why = format!("knui-server can't go on with it: {error}");
                     self.change(|terminal| terminal.state = State::Failed(why));
                 }
@@ -212,7 +200,7 @@ impl Runner {
     }
 
     /// Goes on with the terminal of an earlier server.
-    fn go_on(&mut self, kept: Kept, agent: Option<Agent>) -> io::Result<()> {
+    fn go_on(&mut self, kept: Kept) -> io::Result<()> {
         let (mut keeper, found) = Keeper::open::<Snapshot>(kept.keep, kept.memory)?;
         let is_read = found.is_some_and(|found| {
             let tries = records(&found.since).filter(|record| *record == Record::Note(Note::Read));
@@ -221,9 +209,6 @@ impl Runner {
             is_good && panic::catch_unwind(AssertUnwindSafe(|| self.replay(found))).is_ok()
         });
         self.keeper = Some(keeper);
-        if !is_read {
-            self.terminal.agent = agent.map(Box::new);
-        }
         let noted = match self.terminal.state {
             State::Ended { .. } | State::Failed(_) => None,
             State::Running { pid } => Some(Some(pid)),
@@ -242,8 +227,6 @@ impl Runner {
                 keeper.started(program.ended());
             }
         }
-        let first = self.program.as_ref().map(Program::pid);
-        self.reports = first.and_then(Reports::find);
         if is_read {
             // The last server can have died before the program heard of its size.
             if let Some(program) = &self.program {
@@ -278,7 +261,6 @@ impl Runner {
                     // That has these already.
                     self.console.take_title();
                     self.console.take_report();
-                    self.console.take_resume();
                     self.terminal = terminal.into_owned();
                 }
                 Record::Note(Note::Resized(size)) => {
@@ -477,10 +459,6 @@ impl Runner {
     }
 
     fn handle(&mut self, input: Input) {
-        if matches!(input, Input::Key(..) | Input::Paste(_)) {
-            // Else it would end up in the middle of that. The agent stays for the next time.
-            self.typed = None;
-        }
         if let Input::Resize(size) = input {
             self.note(&Note::Resized(size));
             if let Some(program) = &self.program {
@@ -567,7 +545,6 @@ impl Runner {
         let code = program.code();
         self.change(|terminal| {
             (terminal.status, terminal.foreground) = (None, None);
-            terminal.agent = None;
             terminal.state = State::Ended { code };
         });
         self.let_go();
@@ -578,9 +555,6 @@ impl Runner {
     fn look(&mut self) {
         self.look = None;
         let (title, report) = (self.console.take_title(), self.console.take_report());
-        let resume = self.console.take_resume();
-        let resume = self.reports.as_mut().zip(resume);
-        let resume = resume.and_then(|(reports, body)| reports.hear(&body));
         let program = self.program.as_ref();
         let (own, front) = (
             program.map(Program::pid),
@@ -595,9 +569,6 @@ impl Runner {
                 Some(Report::Cleared) => terminal.status = None,
                 None => {}
             }
-            if let Some(own) = own {
-                agent::follow(&mut terminal.agent, resume, front.as_ref(), own);
-            }
             // None if it has just ended, and then the next one is soon there.
             let Some(front) = front else {
                 return;
@@ -609,13 +580,6 @@ impl Runner {
             }
             terminal.foreground = Some(front);
         });
-        let front = self.terminal.foreground.as_ref().map(|front| front.pid);
-        // Shells ask for this while they wait for a command, and not for what their settings run.
-        let is_prompt = front == own && self.console.bracketed_paste();
-        if is_prompt && let Some(text) = self.typed.take() {
-            self.input.extend(text.into_bytes());
-            self.write();
-        }
     }
 }
 
@@ -690,7 +654,7 @@ mod tests {
         let (program, kept) = left(console, notes, output, script);
         let pid = program.pid();
         let (server, events) = post().unwrap();
-        let orders = start(PaneId(1), Origin::Kept(kept, None), server).unwrap();
+        let orders = start(PaneId(1), Origin::Kept(kept), server).unwrap();
         wait(&[Some(events.watch())], None).unwrap();
         let Some(Event::Is(_, terminal)) = events.take().next() else {
             panic!("it is gone");
@@ -734,42 +698,12 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_is_still_known_without_the_screen() {
-        let (program, kept) = left(&bad_console(), &[], "after ", "exec cat");
-        let pid = program.pid();
-        let facts = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let started = facts
-            .rsplit(") ")
-            .next()
-            .unwrap()
-            .split(' ')
-            .nth(19)
-            .unwrap();
-        let agent = Agent {
-            pid,
-            started: started.parse().unwrap(),
-            command: vec!["pi".to_owned()],
-            folder: "/".to_owned(),
-        };
-        let origin = Origin::Kept(kept, Some(agent.clone()));
-        let (server, events) = post().unwrap();
-        let _orders = start(PaneId(1), origin, server).unwrap();
-        thread::sleep(Duration::from_millis(300));
-        let last = events.take().last();
-        let Some(Event::Is(_, terminal)) = last else {
-            panic!("it is gone");
-        };
-        assert_eq!(terminal.agent.as_deref(), Some(&agent));
-        program.kill();
-    }
-
-    #[test]
     fn a_program_hears_of_a_size_that_the_last_server_only_noted() {
         let console = postcard::from_bytes(&snapshot("")).unwrap();
         let size = Size::new(100, 30);
         let (program, kept) = left(&console, &[Note::Resized(size)], "", "exec cat");
         let (server, events) = post().unwrap();
-        let _orders = start(PaneId(1), Origin::Kept(kept, None), server).unwrap();
+        let _orders = start(PaneId(1), Origin::Kept(kept), server).unwrap();
         wait(&[Some(events.watch())], None).unwrap();
         assert_eq!(program.size(), Some(size));
         program.kill();
@@ -785,7 +719,7 @@ mod tests {
         orders.send(Order::Show(Link::new(link).unwrap(), Size::new(100, 5)));
         orders.send(Order::Close);
         let runner = Runner::new(PaneId(1), inbox, server);
-        let thread = thread::spawn(move || runner.run(Origin::Kept(kept, None)));
+        let thread = thread::spawn(move || runner.run(Origin::Kept(kept)));
         let deadline = Instant::now() + Duration::from_secs(5);
         while !thread.is_finished() {
             assert!(Instant::now() < deadline, "it doesn't close");

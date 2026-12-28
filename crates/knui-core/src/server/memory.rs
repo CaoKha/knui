@@ -17,7 +17,7 @@ use crate::wire::Terminal;
 
 /// The first bytes of a file with a snapshot. To change when a snapshot of the last version can't be read
 /// any more: a test here tells.
-const FORMAT: [u8; 8] = *b"knui   3";
+const FORMAT: [u8; 8] = *b"knui   2";
 /// [`FORMAT`], the number of the snapshot, and its length.
 const HEADER: usize = 3 * size_of::<u64>();
 /// How much can happen before there is a new snapshot, unless the last one is longer than this.
@@ -194,7 +194,7 @@ mod tests {
 
     use super::*;
     use crate::Colour;
-    use crate::wire::{Activity, Agent, Foreground, State, Status};
+    use crate::wire::{Activity, Foreground, State, Status};
 
     fn copy(memory: &Memory) -> [OwnedFd; 2] {
         let files = memory.files.each_ref();
@@ -261,12 +261,6 @@ mod tests {
                 name: "name".into(),
                 folder: "/tmp".into(),
             }),
-            agent: Some(Box::new(Agent {
-                pid: 2,
-                started: 7,
-                command: vec!["agent".into()],
-                folder: "/tmp".into(),
-            })),
         };
         let other = Terminal {
             state: State::Ended { code: Some(3) },
@@ -284,7 +278,7 @@ mod tests {
         hasher.write(&postcard::to_stdvec(&all).unwrap());
         let now = hasher.finish();
         assert_eq!(
-            now, 6610183814443782861,
+            now, 16774555725285378108,
             "set this number, and raise the one in FORMAT"
         );
     }

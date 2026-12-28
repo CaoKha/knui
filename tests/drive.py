@@ -1511,31 +1511,10 @@ def spaces(pointer):
 
 
 def agent(pointer):
-    folder = new_folder("agent")
-    app = terminal(pointer, folder)
+    app = terminal(pointer, new_folder("agent"))
     run_agent(pointer)
-    before = only_agent()
     app.kill()
     gone("kill -9")
-    # Without systemd the programs end with the server, as when the computer turns off.
-    for pid, _ in test_processes("knui-server"):
-        os.kill(pid, signal.SIGKILL)
-    wait_for("end of the agent", lambda: not pathlib.Path(f"/proc/{before['pid']}").exists(), 10)
-    app = terminal(pointer, folder)
-    wait_for("the agent", lambda: only_agent() and activities() == ["Idle"], 20)
-    time.sleep(1)
-    screenshot("again")
-    after = only_agent()
-    running = pathlib.Path(f"/proc/{after['pid']}/cmdline").read_text().split("\0")
-    check(f"after the computer was off it goes on: {after['command']}", after["command"] == before["command"] == [pathlib.Path(running[0]).name, *running[1:-1]])
-    app.kill()
-    gone("kill -9")
-
-
-def only_agent():
-    """The agent that knui would start again."""
-    [terminal] = server_list().values()
-    return terminal["agent"]
 
 
 def run_agent(pointer):
