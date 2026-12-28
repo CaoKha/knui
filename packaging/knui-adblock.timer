@@ -1,0 +1,11 @@
+[Unit]
+Description=Fetches the rules that Knui blocks ads with each week
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=1h
+# Also when the computer was off at that time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

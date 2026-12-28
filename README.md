@@ -25,6 +25,14 @@ Pages load without ads and trackers once this has fetched the rules of [uBlock O
 scripts/adblock.sh
 ```
 
+To fetch them each week, add a timer once. Knui uses them from its next start, and the timer needs this again if the folder moves:
+
+```sh
+mkdir -p ~/.config/systemd/user && cp packaging/knui-adblock.timer ~/.config/systemd/user/
+sed "s|^ExecStart=|ExecStart=$PWD/|" packaging/knui-adblock.service > ~/.config/systemd/user/knui-adblock.service
+systemctl --user daemon-reload && systemctl --user enable --now knui-adblock.timer
+```
+
 To start it from the app menu, add it there once. The entry starts the build in this folder, so do it again if the folder moves:
 
 ```sh

@@ -1,0 +1,12 @@
+[Unit]
+Description=Fetches the rules that Knui blocks ads with
+# Four more tries, for when there is no network yet. The old rules stay until it works.
+StartLimitIntervalSec=1d
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+ExecStart=scripts/adblock.sh
+Nice=15
+Restart=on-failure
+RestartSec=1h
