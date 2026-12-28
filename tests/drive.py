@@ -38,12 +38,13 @@ def stop_all():
         os.kill(pid, signal.SIGKILL)
     for child in reversed(children):
         if child.poll() is None:
-            child.terminate()
+            # Asked to end, gnome-shell can spin or crash, and the user's desktop then reports a crash.
+            child.kill() if child.args[0] == "gnome-shell" else child.terminate()
     for child in reversed(children):
         try:
             child.wait(3)
         except subprocess.TimeoutExpired:
-            child.kill()  # gnome-shell can spin when it is asked to end.
+            child.kill()
 
 
 def available_mb():
@@ -381,11 +382,22 @@ def engine_runs():
     return any(name == "knui-web" for _, name in test_processes())
 
 
+def say_threads(pid):
+    """What the threads of a process that should have ended wait for."""
+    process = pathlib.Path(f"/proc/{pid}")
+    waits = [f"{(task / 'stat').read_text().rsplit(')', 1)[1].split()[0]} {(task / 'wchan').read_text()}" for task in (process / "task").iterdir()]
+    kind = (process / "cmdline").read_text().replace("\0", " ").partition("--type=")[2].partition(" ")[0]
+    print(f"left: {pid} {kind or 'main'}: {', '.join(f'{waits.count(wait)}x {wait}' for wait in sorted(set(waits)))}", flush=True)
+
+
 def gone(how):
     """Every process of the app must end within a second."""
     begin = time.time()
     while (left := test_processes()) and time.time() - begin < 5:
         time.sleep(0.02)
+    for pid, _ in left:
+        with contextlib.suppress(OSError):
+            say_threads(pid)
     check(f"{len(left)} processes left {time.time() - begin:.2f} s after {how}", time.time() - begin < 1)
 
 
