@@ -1,0 +1,18 @@
+[package]
+name = "knui-terminal"
+version = "0.0.1"
+edition.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.22"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+unicode-width = "0.2"
+
+[dev-dependencies]
+# What the tests and the speed measurement compare with.
+alacritty_terminal = "0.26"
+fastrand = "2"
+# How the server saves it.
+postcard = { version = "1", default-features = false, features = ["use-std"] }

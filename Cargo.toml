@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/knui-terminal"]
+exclude = [".local"]
+
+[workspace.package]
+edition = "2024"
+
+[profile.release]
+codegen-units = 16

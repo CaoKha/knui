@@ -1,0 +1,312 @@
+_size=100x30\[?1h=* [33mcommit 3b6db3b6a2499f94bddfefd98eab04d5aee914e9[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m)[m[m
+[31m|[m Author: Ada <ada@example.com>[m
+[31m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[31m|[m [m
+[31m|[m     Add step 60, with a long title that says what it is for and why it was needed 📝[m
+[31m|[m [m
+[31m|[m  lib.rs | 5 [32m+++++[m[m
+[31m|[m  1 file changed, 5 insertions(+)[m
+[31m|[m [m
+* [33mcommit acee67b64cc511153237f68e53f1bbe3af481036[m[m
+[31m|[m Author: Ada <ada@example.com>[m
+[31m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[31m|[m [m
+[31m|[m     Add step 59, with a long title that says what it is for and why it was needed 📝[m
+[31m|[m [m
+[31m|[m  lib.rs | 5 [32m+++++[m[m
+[31m|[m  1 file changed, 5 insertions(+)[m
+[31m|[m [m
+* [33mcommit 2c1532a2a95bd419bf3ba18f58ff918f6f31125c[m[m
+[31m|[m Author: Ada <ada@example.com>[m
+[31m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[31m|[m [m
+[31m|[m     Add step 58, with a long title that says what it is for and why it was needed 📝[m
+[31m|[m [m
+[31m|[m  lib.rs | 5 [32m+++++[m[m
+[31m|[m  1 file changed, 5 insertions(+)[m
+[31m|[m [m
+* [33mcommit 44e83235f19d486a8c1d2a6320778c12216855f5[m[m
+[31m|[m Author: Ada <ada@example.com>[m
+:[K[K[31m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[31m|[m [m
+[31m|[m     Add step 57, with a long title that says what it is for and why it was needed 📝[m
+[31m|[m [m
+[31m|[m  lib.rs | 5 [32m+++++[m[m
+[31m|[m  1 file changed, 5 insertions(+)[m
+[31m|[m   [m
+*   [33mcommit 8c9cfcd2dc5ddcbc16d3378aa1c4895e8f1c746d[m[m
+[32m|[m[33m\[m  Merge: ab12a28 50a01c5[m
+[32m|[m [33m|[m Author: Ada <ada@example.com>[m
+[32m|[m [33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[32m|[m [33m|[m [m
+[32m|[m [33m|[m     Merge branch 'side56'[m
+[32m|[m [33m|[m [m
+[32m|[m * [33mcommit 50a01c584eaaebb11115b34be8102ffbfea4db92[m[33m ([m[1;32mside56[m[33m)[m[m
+[32m|[m [33m|[m Author: Ada <ada@example.com>[m
+[32m|[m [33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[32m|[m [33m|[m [m
+[32m|[m [33m|[m     Try another way for step 56[m
+[32m|[m [33m|[m [m
+[32m|[m [33m|[m  lib.rs     | 5 [32m+++++[m[m
+[32m|[m [33m|[m  side56.txt | 1 [32m+[m[m
+[32m|[m [33m|[m  2 files changed, 6 insertions(+)[m
+[32m|[m [33m|[m [m
+* [33m|[m [33mcommit ab12a283038c512b0ec95aec2aed501fb87c9237[m[m
+[33m|[m[33m/[m  Author: Ada <ada@example.com>[m
+[33m|[m   Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m   [m
+[33m|[m       Go on with step 56[m
+:[K[K[33m|[m   [m
+[33m|[m    main.txt | 1 [32m+[m[m
+[33m|[m    1 file changed, 1 insertion(+)[m
+[33m|[m [m
+* [33mcommit e3e45a80c786dafb2cb59919520fb08f21eb59c2[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add step 55, with a long title that says what it is for and why it was needed 📝[m
+[33m|[m [m
+[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m [m
+* [33mcommit 39c491c7dace90f12ee04e090837ffa51a233ef6[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add step 54, with a long title that says what it is for and why it was needed 📝[m
+[33m|[m [m
+[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m [m
+* [33mcommit 9c2ff99d07685ec335ee68631db8803820435c0f[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add step 53, with a long title that says what it is for and why it was needed 📝[m
+[33m|[m [m
+[33m|[m  lib.rs | 5 [32m+++++[m[m
+:[K[K[33m|[m  1 file changed, 5 insertions(+)[m
+:[K[K[33m|[m [m
+:[K[K* [33mcommit 5687d87d560aec57ccf43373ae3897d4f60cd3af[m[m
+:[K[K[33m|[m Author: Ada <ada@example.com>[m
+:[K[K[HM[33m|[m [m
+[30;1H[K:[K[K[HM[33m|[m    1 file changed, 1 insertion(+)[m
+[30;1H[K:[K[K/[Kss[Ktt[Kee[Kpp[K[1;1H[K[33m|[m    1 file changed, 1 insertion(+)[m
+[2;1H[K[33m|[m [m
+[3;1H[K* [33mcommit e3e45a80c786dafb2cb59919520fb08f21eb59c2[m[m
+[4;1H[K[33m|[m Author: Ada <ada@example.com>[m
+[5;1H[K[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[6;1H[K[33m|[m [m
+[7;1H[K[33m|[m     Add step 55, with a long title that says what it is for and why it was needed 📝[m
+[8;1H[K[33m|[m [m
+[9;1H[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[10;1H[K[33m|[m  1 file changed, 5 insertions(+)[m
+[11;1H[K[33m|[m [m
+[12;1H[K* [33mcommit 39c491c7dace90f12ee04e090837ffa51a233ef6[m[m
+[13;1H[K[33m|[m Author: Ada <ada@example.com>[m
+[14;1H[K[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[15;1H[K[33m|[m [m
+[16;1H[K[33m|[m     Add step 54, with a long title that says what it is for and why it was needed 📝[m
+[17;1H[K[33m|[m [m
+[18;1H[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[19;1H[K[33m|[m  1 file changed, 5 insertions(+)[m
+[20;1H[K[33m|[m [m
+[21;1H[K* [33mcommit 9c2ff99d07685ec335ee68631db8803820435c0f[m[m
+[22;1H[K[33m|[m Author: Ada <ada@example.com>[m
+[23;1H[K[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[24;1H[K[33m|[m [m
+[25;1H[K[33m|[m     Add step 53, with a long title that says what it is for and why it was needed 📝[m
+[26;1H[K[33m|[m [m
+[27;1H[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[28;1H[K[33m|[m  1 file changed, 5 insertions(+)[m
+[29;1H[K[33m|[m [m
+[30;1H[1;1H[K[33m|[m    1 file changed, 1 insertion(+)[m
+[2;1H[K[33m|[m [m
+[3;1H[K* [33mcommit e3e45a80c786dafb2cb59919520fb08f21eb59c2[m[m
+[4;1H[K[33m|[m Author: Ada <ada@example.com>[m
+[5;1H[K[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[6;1H[K[33m|[m [m
+[7;1H[K[33m|[m     Add [7mstep[27m[33m[m 55, with a long title that says what it is for and why it was needed 📝[m
+[8;1H[K[33m|[m [m
+[9;1H[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[10;1H[K[33m|[m  1 file changed, 5 insertions(+)[m
+[11;1H[K[33m|[m [m
+[12;1H[K* [33mcommit 39c491c7dace90f12ee04e090837ffa51a233ef6[m[m
+[13;1H[K[33m|[m Author: Ada <ada@example.com>[m
+[14;1H[K[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[15;1H[K[33m|[m [m
+[16;1H[K[33m|[m     Add [7mstep[27m[33m[m 54, with a long title that says what it is for and why it was needed 📝[m
+[17;1H[K[33m|[m [m
+[18;1H[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[19;1H[K[33m|[m  1 file changed, 5 insertions(+)[m
+[20;1H[K[33m|[m [m
+[21;1H[K* [33mcommit 9c2ff99d07685ec335ee68631db8803820435c0f[m[m
+[22;1H[K[33m|[m Author: Ada <ada@example.com>[m
+[23;1H[K[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[24;1H[K[33m|[m [m
+[25;1H[K[33m|[m     Add [7mstep[27m[33m[m 53, with a long title that says what it is for and why it was needed 📝[m
+[26;1H[K[33m|[m [m
+[27;1H[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[28;1H[K[33m|[m  1 file changed, 5 insertions(+)[m
+[29;1H[K[33m|[m [m
+[30;1H* [33mcommit 5687d87d560aec57ccf43373ae3897d4f60cd3af[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add [7mstep[27m[33m[m 52, with a long title that says what it is for and why it was needed 📝[m
+[33m|[m [m
+:[K[K/[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m [m
+* [33mcommit cc68aaedcb01782a7c292feb0c6c9660aed71fc6[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add [7mstep[27m[33m[m 51, with a long title that says what it is for and why it was needed 📝[m
+[33m|[m [m
+:[K[K/[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m [m
+* [33mcommit 7507552c66797f73da566af03dde7f825a9f9a55[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add [7mstep[27m[33m[m 50, with a long title that says what it is for and why it was needed 📝[m
+[33m|[m [m
+:[K[K/[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m   [m
+*   [33mcommit 41c048947c51067c2eab21f4a72765ce15ad0e41[m[m
+[34m|[m[35m\[m  Merge: cb070f9 4c0b798[m
+[34m|[m [35m|[m Author: Ada <ada@example.com>[m
+[34m|[m [35m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[34m|[m [35m|[m [m
+[34m|[m [35m|[m     Merge branch 'side49'[m
+:[K_size=80x24\[H[2J[H[33m|[m     Add [7mstep[27m[33m[m 52, with a long title that says what it is for and why it was nee[m [33m[m[33m[mded 📝[m
+[33m|[m [m
+[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m [m
+* [33mcommit cc68aaedcb01782a7c292feb0c6c9660aed71fc6[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add [7mstep[27m[33m[m 51, with a long title that says what it is for and why it was nee[m [33m[m[33m[mded 📝[m
+[33m|[m [m
+[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m [m
+* [33mcommit 7507552c66797f73da566af03dde7f825a9f9a55[m[m
+[33m|[m Author: Ada <ada@example.com>[m
+[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[33m|[m [m
+[33m|[m     Add [7mstep[27m[33m[m 50, with a long title that says what it is for and why it was nee[m [33m[m[33m[mded 📝[m
+[33m|[m [m
+:[K[K[33m|[m  lib.rs | 5 [32m+++++[m[m
+[33m|[m  1 file changed, 5 insertions(+)[m
+[33m|[m   [m
+*   [33mcommit 41c048947c51067c2eab21f4a72765ce15ad0e41[m[m
+[34m|[m[35m\[m  Merge: cb070f9 4c0b798[m
+[34m|[m [35m|[m Author: Ada <ada@example.com>[m
+[34m|[m [35m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[34m|[m [35m|[m [m
+[34m|[m [35m|[m     Merge branch 'side49'[m
+[34m|[m [35m|[m [m
+[34m|[m * [33mcommit 4c0b7987d1d82393fed6613fad3dfbae31530c71[m[33m ([m[1;32mside49[m[33m)[m[m
+[34m|[m [35m|[m Author: Ada <ada@example.com>[m
+[34m|[m [35m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[34m|[m [35m|[m [m
+[34m|[m [35m|[m     Try another way for [7mstep[27m[m[35m[m 49[m
+[34m|[m [35m|[m [m
+[34m|[m [35m|[m  lib.rs     | 5 [32m+++++[m[m
+[34m|[m [35m|[m  side49.txt | 1 [32m+[m[m
+[34m|[m [35m|[m  2 files changed, 6 insertions(+)[m
+[34m|[m [35m|[m [m
+* [35m|[m [33mcommit cb070f937bba38ffbc38cadcebcf03866664c05c[m[m
+[35m|[m[35m/[m  Author: Ada <ada@example.com>[m
+[35m|[m   Date:   Wed Jan 1 00:00:00 2025 +0000[m
+:[K[K[HM[33m|[m [m
+[HM[33m[m[33m[mded 📝[m
+[HM[33m|[m     Add [7mstep[27m[33m[m 50, with a long title that says what it is for and why it was nee[m[HM[33m|[m [m
+[HM[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[33m|[m Author: Ada <ada@example.com>[m
+[HM* [33mcommit 7507552c66797f73da566af03dde7f825a9f9a55[m[m
+[HM[33m|[m [m
+[HM[33m|[m  1 file changed, 5 insertions(+)[m
+[HM[33m|[m  lib.rs | 5 [32m+++++[m[m
+[HM[33m|[m [m
+[HM[33m[m[33m[mded 📝[m
+[HM[33m|[m     Add [7mstep[27m[33m[m 51, with a long title that says what it is for and why it was nee[m[HM[33m|[m [m
+[HM[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[33m|[m Author: Ada <ada@example.com>[m
+[HM* [33mcommit cc68aaedcb01782a7c292feb0c6c9660aed71fc6[m[m
+[HM[33m|[m [m
+[HM[33m|[m  1 file changed, 5 insertions(+)[m
+[HM[33m|[m  lib.rs | 5 [32m+++++[m[m
+[HM[33m|[m [m
+[HM[33m[m[33m[mded 📝[m
+[HM[33m|[m     Add [7mstep[27m[33m[m 52, with a long title that says what it is for and why it was nee[m[24;1H[K:[K[K[HM[33m|[m [m
+[HM[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[33m|[m Author: Ada <ada@example.com>[m
+[HM* [33mcommit 5687d87d560aec57ccf43373ae3897d4f60cd3af[m[m
+[HM[33m|[m [m
+[HM[33m|[m  1 file changed, 5 insertions(+)[m
+[HM[33m|[m  lib.rs | 5 [32m+++++[m[m
+[HM[33m|[m [m
+[HM[33m[m[33m[mded 📝[m
+[HM[33m|[m     Add [7mstep[27m[33m[m 53, with a long title that says what it is for and why it was nee[m[HM[33m|[m [m
+[HM[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[33m|[m Author: Ada <ada@example.com>[m
+[HM* [33mcommit 9c2ff99d07685ec335ee68631db8803820435c0f[m[m
+[HM[33m|[m [m
+[HM[33m|[m  1 file changed, 5 insertions(+)[m
+[HM[33m|[m  lib.rs | 5 [32m+++++[m[m
+[HM[33m|[m [m
+[HM[33m[m[33m[mded 📝[m
+[HM[33m|[m     Add [7mstep[27m[33m[m 54, with a long title that says what it is for and why it was nee[m[HM[33m|[m [m
+[HM[33m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[33m|[m Author: Ada <ada@example.com>[m
+[24;1H[K:[K[K...skipping...
+[35m|[m [m
+[35m|[m  lib.rs | 5 [32m+++++[m[m
+[35m|[m  1 file changed, 5 insertions(+)[m
+[35m|[m [m
+* [33mcommit 125a15d242bfef365288a85f8a40e878763af99b[m[m
+[35m|[m Author: Ada <ada@example.com>[m
+[35m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[35m|[m [m
+[35m|[m     Add [7mstep[27m[35m[m 2, with a long title that says what it is for and why it was need[m [35m[m[35m[med 📝[m
+[35m|[m [m
+[35m|[m  lib.rs | 5 [32m+++++[m[m
+[35m|[m  1 file changed, 5 insertions(+)[m
+[35m|[m [m
+* [33mcommit e2e9b00d05af53cc9cd174c9bd21b7f4546b1c0b[m[m
+  Author: Ada <ada@example.com>[m
+  Date:   Wed Jan 1 00:00:00 2025 +0000[m
+  [m
+      Add [7mstep[27m 1, with a long title that says what it is for and why it was need[m ed 📝[m
+  [m
+   lib.rs | 5 [32m+++++[m[m
+   1 file changed, 5 insertions(+)[m
+[7m(END)[27m[K[K[H[2J[HM[31m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[31m|[m Author: Ada <ada@example.com>[m
+[HM* [33mcommit 2c1532a2a95bd419bf3ba18f58ff918f6f31125c[m[m
+[HM[31m|[m [m
+[HM[31m|[m  1 file changed, 5 insertions(+)[m
+[HM[31m|[m  lib.rs | 5 [32m+++++[m[m
+[HM[31m|[m [m
+[HM[31m[m[31m[mded 📝[m
+[HM[31m|[m     Add [7mstep[27m[31m[m 59, with a long title that says what it is for and why it was nee[m[HM[31m|[m [m
+[HM[31m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[31m|[m Author: Ada <ada@example.com>[m
+[HM* [33mcommit acee67b64cc511153237f68e53f1bbe3af481036[m[m
+[HM[31m|[m [m
+[HM[31m|[m  1 file changed, 5 insertions(+)[m
+[HM[31m|[m  lib.rs | 5 [32m+++++[m[m
+[HM[31m|[m [m
+[HM[31m[m[31m[mded 📝[m
+[HM[31m|[m     Add [7mstep[27m[31m[m 60, with a long title that says what it is for and why it was nee[m[HM[31m|[m [m
+[HM[31m|[m Date:   Wed Jan 1 00:00:00 2025 +0000[m
+[HM[31m|[m Author: Ada <ada@example.com>[m
+[HM* [33mcommit 3b6db3b6a2499f94bddfefd98eab04d5aee914e9[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m)[m[m
+[24;1H[K:[K[K[?1l>
