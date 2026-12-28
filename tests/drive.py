@@ -1920,6 +1920,8 @@ def main():
         return login(pointer, site.log)
     if SCENARIO == "windows":
         return windows(pointer)
+    if SCENARIO == "closing":
+        return closing(site.log)
     if SCENARIO == "browse":
         return browse(pointer, site.log)
     if SCENARIO == "pages":
@@ -2049,6 +2051,24 @@ def shell_eval(code):
 
 def shell_env(name):
     return shell_eval(f"imports.gi.GLib.getenv('{name}')")
+
+
+def closing(site):
+    """A page can save as it closes, also when that is because the app ends, and the engine ends without a crash."""
+    page = f"{SITE}/closing", "Closing"
+    for how, end in (("quit", lambda app: close_window()), ("Ctrl-C", lambda app: os.killpg(app.pid, signal.SIGINT)), ("kill -9", lambda app: app.kill())):
+        app = open_app(*page)
+        time.sleep(1)
+        end(app)
+        gone(how)
+        check(f"no process of the engine crashed after {how}", "exit_code=139" not in app.log.read_text())
+        visits = len(site.read_text().splitlines())
+        app = open_app(*page)
+        wait_for("visit", lambda: len(site.read_text().splitlines()) > visits, 5)
+        saved = site.read_text().splitlines()[-1]
+        check(f"after {how}, the page had {saved}", saved == "saved as it closed: beforeunload visibilitychange pagehide")
+        app.kill()
+        gone("kill -9")
 
 
 def login(pointer, site):

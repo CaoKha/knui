@@ -14,8 +14,9 @@ use x11rb::protocol::xinput::{
     MotionEvent, NotifyDetail, NotifyMode, ScrollType, XIEventMask,
 };
 use x11rb::protocol::xproto::{
-    AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _,
-    EventMask as CoreEvents, InputFocus, KeyButMask, NotifyDetail as Focused, PropMode, Window,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
+    ConnectionExt as _, EventMask as CoreEvents, InputFocus, KeyButMask, NotifyDetail as Focused,
+    PropMode, Window,
 };
 use x11rb::resource_manager;
 use x11rb::rust_connection::RustConnection;
@@ -30,6 +31,8 @@ x11rb::atom_manager! {
         _NET_WM_STATE_HIDDEN,
         _NET_WM_NAME,
         UTF8_STRING,
+        WM_DELETE_WINDOW,
+        WM_PROTOCOLS,
     }
 }
 
@@ -206,6 +209,31 @@ impl Display {
                 .set_input_focus(InputFocus::PARENT, around.app, CURRENT_TIME)?
                 .check()?;
         }
+        Ok(())
+    }
+
+    /// Has CEF close a browser whose window went with the app. CEF waits for a message to that window, so
+    /// this sends it to another one of Chromium. A browser that stays open holds up the end, and Chromium's
+    /// graphics process crashes when it starts again for a window that is gone.
+    pub(crate) fn close_gone(&self, window: Window) -> anyhow::Result<()> {
+        let connection = &self.wheel.connection;
+        if connection.get_geometry(window)?.reply().is_ok() {
+            return Ok(());
+        }
+        let setup = connection.setup();
+        // The numbers of all windows that a program made start the same.
+        let maker = |window: Window| window & !setup.resource_id_mask;
+        let root = setup.roots.first().context("no screen")?.root;
+        let others = connection.query_tree(root)?.reply()?.children;
+        let other = others
+            .into_iter()
+            .find(|other| maker(*other) == maker(window))
+            .context("Chromium has no other window")?;
+        let close = [self.atoms.WM_DELETE_WINDOW, CURRENT_TIME, 0, 0, 0];
+        let message = ClientMessageEvent::new(32, window, self.atoms.WM_PROTOCOLS, close);
+        connection
+            .send_event(false, other, CoreEvents::NO_EVENT, message)?
+            .check()?;
         Ok(())
     }
 

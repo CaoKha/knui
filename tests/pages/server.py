@@ -25,7 +25,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             who = SESSION in (self.headers.get("Cookie") or "")
             print("home: logged in" if who else "home: logged out", flush=True)
             return self.reply("<title>Home</title><h1>Logged in</h1>" if who else FORM)
-        if self.path in ("/browse", "/popup"):
+        if self.path in ("/browse", "/closing", "/popup"):
             return self.reply((ROOT / f"{self.path[1:]}.html").read_text())
         if self.path == "/file":
             print("file asked for", flush=True)

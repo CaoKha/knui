@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Closing</title>
+<!-- Saves as it closes, as editors do, and tells at the next visit what it had saved. -->
+<script>
+  fetch("/log/" + encodeURIComponent("saved as it closed: " + ["beforeunload", "visibilitychange", "pagehide"].filter(name => localStorage[name]).join(" ")));
+  localStorage.clear();
+  for (const target of [document, window])
+    for (const name of ["beforeunload", "visibilitychange", "pagehide"])
+      target.addEventListener(name, () => localStorage[name] = "yes");
+</script>

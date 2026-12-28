@@ -41,6 +41,8 @@ const INBOX: usize = 1024;
 const HANG: Duration = Duration::from_millis(500);
 /// How long pages get to close.
 const CLOSE_PAGES: Duration = Duration::from_millis(300);
+/// How long nothing happens until the windows of the pages that aren't closed are looked at.
+const CLOSE_GONE: Duration = Duration::from_millis(10);
 /// How long the engine may run once the app is gone.
 const EXIT: Duration = Duration::from_millis(800);
 /// How long an engine that is still closing may keep the profile: more than [`EXIT`].
@@ -633,17 +635,20 @@ impl Engine {
         let mut unfinished: Vec<PathBuf> =
             self.running.into_values().map(|(path, _)| path).collect();
         let deadline = Instant::now() + CLOSE_PAGES;
-        while !browsers.is_empty()
-            && let Ok(input) =
-                inbox.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            match input {
-                Input::Created { host, .. } => host.close_browser(1),
-                Input::Closed(place) => {
+        while !browsers.is_empty() && Instant::now() < deadline {
+            match inbox.recv_timeout(CLOSE_GONE) {
+                Ok(Input::Created { host, .. }) => host.close_browser(1),
+                Ok(Input::Closed(place)) => {
                     browsers.remove(&place);
                 }
-                Input::Saves { path, .. } => unfinished.push(path),
-                _ => {}
+                Ok(Input::Saves { path, .. }) => unfinished.push(path),
+                Ok(_) => {}
+                Err(_) => {
+                    for browser in browsers.values().flatten() {
+                        // Without it the time runs out.
+                        let _ = self.display.close_gone(browser.window);
+                    }
+                }
             }
         }
         for path in unfinished {
