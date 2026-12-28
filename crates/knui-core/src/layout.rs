@@ -555,6 +555,12 @@ impl Layout {
         Some(&self.spaces[self.find(id)?.space])
     }
 
+    /// The tab that a terminal is in.
+    pub fn tab_of(&self, id: PaneId) -> Option<&Tab> {
+        let (space, tab) = self.find_terminal(id)?;
+        Some(&self.spaces[space].tabs[tab])
+    }
+
     pub fn pane(&self, id: PaneId) -> Option<&Pane> {
         self.panes().find(|pane| pane.id == id)
     }

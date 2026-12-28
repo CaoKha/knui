@@ -793,6 +793,15 @@ def click_at(pointer, x, y, button=0x110):
     time.sleep(0.5)
 
 
+def pick_rename(pointer, x, y, meanwhile=lambda: None):
+    """Picks the one thing that the menu of a tab or an agent offers."""
+    click_at(pointer, x, y, 0x111)
+    time.sleep(0.5)
+    meanwhile()
+    click_at(pointer, x + 60, y + 5 + 14)
+    time.sleep(0.5)
+
+
 def tabs(pointer):
     """The window's own parts: tabs and panes close with the mouse, groups fold, the sidebar hides, and the top moves the window."""
     say = "while read state; do printf '\\033]7501;state=%s\\007' $state; done"
@@ -828,6 +837,77 @@ def tabs(pointer):
     check(f"groups fold, but not the agent on screen: {marks()}", marks() == ["yellow"])
     screenshot("folded")
     click_at(pointer, left + 100, agents + 4 + 16)
+
+    called = lambda: layout()["spaces"][1]["tabs"][0].get("name")
+    in_list, in_tab = (left + 100, agents + 4 + 32 + 1 + 18), (left + SIDEBAR + GAP + 60, top + TOP // 2)
+    named = []
+    for name, end in ("from the list", ENTER), ("not this", ESCAPE), (None, ENTER):
+        pick_rename(pointer, *in_list)
+        if name:
+            pointer.type(name)
+        else:
+            pointer.key(0xFF08)
+        time.sleep(0.3)
+        screenshot(f"agent-{len(named)}")
+        pointer.key(end)
+        time.sleep(0.5)
+        named.append(called())
+    check(f"the menu of an agent renames its tab: {named}", named == ["from the list", "from the list", None])
+
+    shown_agent = programs()[max(programs(), key=int)]
+
+    def says(state):
+        """The shown agent says this without the keyboard, and moves to that group."""
+        with open(f"/proc/{shown_agent}/fd/0", "w") as terminal:
+            terminal.write(f"\033]7501;state={state}\007")
+        wait_for(state, lambda: state.title() in activities(), 5)
+        time.sleep(0.5)
+
+    def rename_agent(name, change):
+        """Types a name in the list, and goes on after the change. Returns what the tab is called."""
+        says("blocked")
+        pick_rename(pointer, *in_list)
+        pointer.type(name)
+        change()
+        time.sleep(1)
+        screenshot(f"agent-{name}")
+        pointer.type("done")
+        pointer.key(ENTER)
+        time.sleep(1)
+        return called()
+
+    toggle = lambda: click_at(pointer, left + 20, top + TOP // 2)
+    named = [rename_agent("moved", lambda: says("done")), rename_agent("hidden", toggle)]
+    toggle()
+    check(f"typing goes on when the agent moves in the list, and ends with the sidebar: {named}", named == ["moveddone", "hidden"])
+    end_agent = lambda: subprocess.run(["pkill", "-KILL", "-P", str(shown_agent)], check=True)
+
+    def goes_on(name):
+        """Whether the tab is called this, and the agent's terminal has the keyboard. Starts the agent again."""
+        file = pathlib.Path(second) / f"after-{name}"
+        pointer.type(f"touch {file.name}; sh say")
+        pointer.key(ENTER)
+        pointer.type("blocked")
+        pointer.key(ENTER)
+        time.sleep(1)
+        return called() == name and file.exists()
+    rename_agent("ended", end_agent)
+    check(f"when the agent ends, typing goes on in the tab: {called()}", goes_on("endeddone"))
+    pick_rename(pointer, *in_list, end_agent)
+    pointer.type("late")
+    pointer.key(ENTER)
+    time.sleep(0.5)
+    check(f"also when it ends before the pick: {called()}", goes_on("late"))
+    deed(pointer, 1, "New worktree")
+    pick_rename(pointer, *in_tab)
+    pointer.type("typed")
+    pick_rename(pointer, *in_list)
+    pointer.key(ENTER)
+    time.sleep(1)
+    check(f"a field takes the place of another, and keeps the name typed there: {called()}", called() == "typed" and len(layout()["spaces"]) == 2)
+    pick_rename(pointer, *in_tab)
+    pointer.key(0xFF08)
+    pointer.key(ENTER)
     branch = picture(left + 150, top + TOP + 32 + 4 + 33, 90, 32)
     subprocess.run(["git", "-C", second, "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
     # The app looks when a program does something.
@@ -865,12 +945,7 @@ def tabs(pointer):
 
     def rename(name, end=lambda: pointer.key(ENTER)):
         """Types a name for the shown tab, and says what it is called after the end."""
-        pointer.move(shown + 60, top + TOP // 2)
-        time.sleep(0.3)
-        pointer.click(0x110)
-        time.sleep(0.1)
-        pointer.click(0x110)
-        time.sleep(0.5)
+        pick_rename(pointer, *in_tab)
         if name:
             pointer.type(name)
         else:
@@ -899,7 +974,7 @@ def tabs(pointer):
     named = [rename("fix login"), rename("not this", lambda: pointer.key(ESCAPE)),
              rename("by a press", lambda: click_at(pointer, left + 700, top + 400)), rename("by a page", end_with_page)]
     screenshot("renamed")
-    check(f"a double click on a tab renames it: {named}", named == ["fix login", "fix login", "by a press", "by a page"])
+    check(f"the menu of a tab renames it: {named}", named == ["fix login", "fix login", "by a press", "by a page"])
     pointer.type("sleep 6; exit")
     pointer.key(ENTER)
     pointer.key(CTRL, SHIFT, ord("d"))
@@ -1452,12 +1527,7 @@ def notices(pointer):
     time.sleep(0.5)
     stop()
     corner = window()
-    pointer.move(corner[0] + SIDEBAR + GAP + 60, corner[1] + TOP // 2)
-    time.sleep(0.3)
-    pointer.click()
-    time.sleep(0.1)
-    pointer.click()
-    time.sleep(0.5)
+    pick_rename(pointer, corner[0] + SIDEBAR + GAP + 60, corner[1] + TOP // 2)
     pointer.type("fix login")
     pointer.key(ENTER)
     time.sleep(0.5)

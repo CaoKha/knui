@@ -15,7 +15,7 @@ use rune::{
 use crate::icons;
 use crate::look::{LOOK, PLAIN, SMALL};
 use crate::programs::{self, Agent};
-use crate::shell::State;
+use crate::shell::{Place, State};
 use crate::view::{LINE, button};
 use crate::web::PageMenu;
 
@@ -50,6 +50,8 @@ pub(crate) enum Deed {
     OpenWorktree,
     RemoveWorktree,
     Close,
+    /// With a field there.
+    RenameTab(Place),
 }
 
 impl Deed {
@@ -59,6 +61,7 @@ impl Deed {
             Self::OpenWorktree => "Open worktree",
             Self::RemoveWorktree => "Remove worktree",
             Self::Close => "Close space",
+            Self::RenameTab(_) => "Rename tab",
         }
     }
 }
@@ -148,15 +151,15 @@ pub(crate) enum Offer {
     New(Menu, Vec<Pick>),
     /// What a page waits for, with Chromium's number for each row that can be chosen.
     OfPage(QuestionId, Vec<Option<i32>>),
-    /// For the space of a pane.
-    OfSpace(PaneId, Vec<Deed>),
+    /// For a pane, or for its tab or space.
+    OfPane(PaneId, Vec<Deed>),
 }
 
 pub(crate) enum Choice {
     New(Pick),
     /// None if the menu closed without one.
     OfPage(QuestionId, Option<i32>),
-    OfSpace(PaneId, Deed),
+    OfPane(PaneId, Deed),
 }
 
 impl Offer {
@@ -168,7 +171,7 @@ impl Offer {
                 let chosen = row.and_then(|row| *ids.get(row)?);
                 Some(Choice::OfPage(*question, chosen))
             }
-            Self::OfSpace(pane, deeds) => Some(Choice::OfSpace(*pane, *deeds.get(row?)?)),
+            Self::OfPane(pane, deeds) => Some(Choice::OfPane(*pane, *deeds.get(row?)?)),
         }
     }
 }
@@ -214,8 +217,8 @@ impl Menus {
         self.open(Offer::OfPage(menu.id, ids), rows, place, scale)
     }
 
-    /// Opens the menu of a space at the pointer.
-    pub(crate) fn open_space(
+    /// Opens a menu of deeds at the pointer.
+    pub(crate) fn open_deeds(
         &mut self,
         pane: PaneId,
         deeds: Vec<Deed>,
@@ -224,7 +227,7 @@ impl Menus {
     ) {
         let place = |size| PopupPlacement::at_point(at.x, at.y, size);
         let rows = deeds.iter().map(|deed| Row::of_deed(*deed)).collect();
-        self.open(Offer::OfSpace(pane, deeds), rows, place, scale);
+        self.open(Offer::OfPane(pane, deeds), rows, place, scale);
     }
 
     /// `scale` is that of the window.
@@ -275,7 +278,7 @@ impl Menus {
     pub(crate) fn question(&self) -> Option<QuestionId> {
         match self.open.as_ref()?.menu {
             Offer::OfPage(question, _) => Some(question),
-            Offer::New(..) | Offer::OfSpace(..) => None,
+            Offer::New(..) | Offer::OfPane(..) => None,
         }
     }
 

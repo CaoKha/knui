@@ -64,6 +64,16 @@ pub(crate) struct State {
 struct Typed {
     pane: PaneId,
     edit: TextEdit,
+    place: Place,
+}
+
+/// Where the field for that is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Over the page, or in the tab.
+    Top,
+    /// In the line of the agent.
+    Agents,
 }
 
 /// Something to open, unless it is open already.
@@ -399,20 +409,33 @@ impl State {
         let mut new = None;
         self.change(tx, |layout| new = layout.open_page(NEW_PAGE.to_owned()));
         if let Some(pane) = new {
-            self.type_for(pane, TextEdit::default(), tx);
+            self.type_for(pane, TextEdit::default(), Place::Top, tx);
         }
     }
 
-    /// Lets the user type something for a pane. A name that was typed until now counts.
-    fn type_for(&mut self, pane: PaneId, edit: TextEdit, tx: &mut Tx) {
-        if let Some(old) = self.typed.replace(Typed { pane, edit }) {
+    /// Makes room for something else to type. A name that was typed until now counts.
+    fn end_typed(&mut self, tx: &mut Tx) {
+        self.withdraw_branch(tx);
+        if let Some(old) = self.typed.take() {
             self.change(tx, |layout| layout.name_tab(old.pane, &old.edit.text));
         }
+    }
+
+    /// Lets the user type something for a pane.
+    fn type_for(&mut self, pane: PaneId, edit: TextEdit, place: Place, tx: &mut Tx) {
+        self.end_typed(tx);
+        self.typed = Some(Typed { pane, edit, place });
     }
 
     pub(crate) fn typed(&self, pane: PaneId) -> Option<&TextEdit> {
         let typed = self.typed.as_ref().filter(|typed| typed.pane == pane);
         typed.map(|typed| &typed.edit)
+    }
+
+    /// Where the field for a pane is, if it has one. An agent that ends has no line, so it goes on in the tab.
+    pub(crate) fn typed_at(&self, pane: PaneId) -> Option<Place> {
+        let typed = self.typed.as_ref().filter(|typed| typed.pane == pane)?;
+        Some(self.activity(pane).map_or(Place::Top, |_| typed.place))
     }
 
     pub(crate) fn typed_edit(&mut self) -> Option<&mut TextEdit> {
@@ -429,13 +452,13 @@ impl State {
         }
         let url = if page.url == NEW_PAGE { "" } else { &page.url };
         let edit = selected(url);
-        self.type_for(pane, edit, tx);
+        self.type_for(pane, edit, Place::Top, tx);
         self.go(pane, tx);
     }
 
     /// Goes to the typed address.
     pub(crate) fn visit(&mut self, tx: &mut Tx) {
-        if let Some(Typed { pane, edit }) = self.typed.take() {
+        if let Some(Typed { pane, edit, .. }) = self.typed.take() {
             if !edit.text.trim().is_empty() {
                 self.web.load(page(pane), bar::address(&edit.text));
             }
@@ -456,8 +479,13 @@ impl State {
     }
 
     /// Lets the user type a name for the tab of a terminal.
-    pub(crate) fn rename_tab(&mut self, tab: &str, pane: PaneId, tx: &mut Tx) {
-        self.type_for(pane, selected(tab), tx);
+    pub(crate) fn rename_tab(&mut self, pane: PaneId, place: Place, tx: &mut Tx) {
+        self.end_typed(tx);
+        let Some(tab) = self.layout().and_then(|layout| layout.tab_of(pane)) else {
+            return;
+        };
+        let edit = selected(tab.name().unwrap_or_default());
+        self.type_for(pane, edit, place, tx);
         self.go(pane, tx);
     }
 
@@ -656,7 +684,14 @@ impl State {
             }
         }
         deeds.push(Deed::Close);
-        self.menus.open_space(pane, deeds, at, tx.scale());
+        self.menus.open_deeds(pane, deeds, at, tx.scale());
+    }
+
+    /// Offers to rename the tab of a terminal, with the field in this place.
+    pub(crate) fn offer_name(&mut self, pane: PaneId, place: Place, at: PointerPress, tx: &mut Tx) {
+        self.close_menu();
+        let deeds = vec![Deed::RenameTab(place)];
+        self.menus.open_deeds(pane, deeds, at, tx.scale());
     }
 
     /// Closes the menu that is open or waits, and tells its page. Returns what was open.
@@ -1016,7 +1051,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     match s.menus.update(tx) {
         Some(Choice::New(new)) => s.pick(new, tx),
         Some(Choice::OfPage(question, chosen)) => s.web.answer_menu(question, chosen),
-        Some(Choice::OfSpace(pane, deed)) => s.act(pane, deed, tx),
+        Some(Choice::OfPane(pane, deed)) => s.act(pane, deed, tx),
         None => {}
     }
     changed |= s.hear_git(tx);

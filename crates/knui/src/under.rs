@@ -151,7 +151,7 @@ impl State {
         }
     }
 
-    /// Does what the user picked from the menu of a space.
+    /// Does what the user picked from the menu of a space, a tab or an agent.
     pub(crate) fn act(&mut self, pane: PaneId, deed: Deed, tx: &mut Tx) {
         match deed {
             Deed::NewWorktree => {
@@ -167,6 +167,7 @@ impl State {
             }
             Deed::RemoveWorktree => self.ask_to_remove(pane, tx),
             Deed::Close => self.close_space(pane, &[], tx),
+            Deed::RenameTab(place) => self.rename_tab(pane, place, tx),
         }
     }
 

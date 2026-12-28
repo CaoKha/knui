@@ -8,9 +8,9 @@ use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use crate::branches::Branches;
 use crate::icons;
 use crate::look::{self, BADGE, HEADING, LETTER, LOOK, NAME, PLAIN, SMALL};
-use crate::shell::{self, State};
+use crate::shell::{self, Place, State};
 use crate::under::{self, Under};
-use crate::view::{LINE, TOP, button};
+use crate::view::{LINE, TOP, button, name_field};
 
 pub(crate) const WIDTH: f32 = 256.0;
 /// The heights of a heading, a space and an agent.
@@ -345,13 +345,16 @@ fn agent_line(s: &State, agent: &Agent, chosen: bool) -> El {
     let pane = agent.pane;
     let group = Group::of(agent.activity);
     let leads = chosen || matches!(group, Group::NeedsYou | Group::Done);
-    let name = text(agent.title.to_owned())
-        .font(if leads { NAME } else { PLAIN })
-        .color(if leads { look.text } else { look.muted })
-        .group_color(look.text)
-        .truncate()
-        .grow(1.0)
-        .min_w(0.0);
+    let typed = s.typed(pane);
+    let typed = typed.filter(|_| s.typed_at(pane) == Some(Place::Agents));
+    let name = match typed {
+        Some(edit) => name_field(pane, edit, s.pane_title(pane)),
+        None => text(agent.title.to_owned())
+            .font(if leads { NAME } else { PLAIN })
+            .color(if leads { look.text } else { look.muted })
+            .group_color(look.text)
+            .truncate(),
+    };
     let small = |said: String| text(said).font(SMALL).color(look.dim);
     let space = small(agent.space.to_owned())
         .max_w(LONGEST_SPACE)
@@ -363,7 +366,7 @@ fn agent_line(s: &State, agent: &Agent, chosen: bool) -> El {
         .gap(10.0)
         .center_y()
         .child(s.pane_icon(pane, 16.0))
-        .child(name)
+        .child(name.grow(1.0).min_w(0.0))
         .child(space)
         .children(since);
     // One that works goes on by itself.
@@ -377,6 +380,7 @@ fn agent_line(s: &State, agent: &Agent, chosen: bool) -> El {
         .child(does)
         .child(mark(agent.activity))
         .on_press(move |s: &mut State, tx: &mut Tx| s.go(pane, tx))
+        .on_secondary_press(move |s: &mut State, at, tx| s.offer_name(pane, Place::Agents, at, tx))
 }
 
 fn duration(time: Duration) -> String {

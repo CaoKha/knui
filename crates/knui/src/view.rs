@@ -9,7 +9,7 @@ use crate::look::{HEADING, LOOK, NAME, PLAIN, SAID};
 use crate::menu::{self, Menu};
 use crate::page::field;
 use crate::panel::{self, panel};
-use crate::shell::{self, Part, State};
+use crate::shell::{self, Part, Place, State};
 use crate::sidebar::{self, mark, most_urgent, sidebar};
 use crate::terminal::Terminals;
 
@@ -174,7 +174,6 @@ fn tab(s: &State, tab: &Tab, shown: bool) -> El {
     let activity = tab.root().panes().filter_map(|pane| s.activity(pane.id));
     let mut panes = tab.root().panes();
     let typed = panes.find_map(|pane| Some((pane.id, s.typed(pane.id)?)));
-    let name = tab.name().unwrap_or_default().to_owned();
     let without = s.pane_title(focused);
     let title = match typed {
         Some((_, edit)) => Some(&*edit.text).filter(|text| !text.trim().is_empty()),
@@ -184,7 +183,9 @@ fn tab(s: &State, tab: &Tab, shown: bool) -> El {
         key: tab_key(tab),
         sign: s.pane_icon(focused, 12.0),
         title: title.unwrap_or(without),
-        typed: typed.map(|(pane, edit)| name_field(pane, edit, without)),
+        typed: typed
+            .filter(|(pane, _)| s.typed_at(*pane) == Some(Place::Top))
+            .map(|(pane, edit)| name_field(pane, edit, without)),
         after: most_urgent(activity).map(mark),
     };
     let label = label.tab(
@@ -192,11 +193,11 @@ fn tab(s: &State, tab: &Tab, shown: bool) -> El {
         move |s, tx| s.go(focused, tx),
         move |s, tx| s.change(tx, |layout| layout.close_tab(focused)),
     );
-    label.on_double_press(move |s: &mut State, tx: &mut Tx| s.rename_tab(&name, focused, tx))
+    label.on_secondary_press(move |s: &mut State, at, tx| s.offer_name(focused, Place::Top, at, tx))
 }
 
 /// Takes a name for a tab, which is called `without` if it has none.
-fn name_field(pane: PaneId, typed: &TextEdit, without: &str) -> El {
+pub(crate) fn name_field(pane: PaneId, typed: &TextEdit, without: &str) -> El {
     field(typed)
         .key(Part::Typed.key(pane))
         .label("Name of the tab")
