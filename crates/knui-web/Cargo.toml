@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-adblock = { version = "=0.14.0", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+adblock = { version = "=0.14.0", default-features = false, features = ["css-validation", "embedded-domain-resolver", "full-regex-handling"] }
 anyhow = "1"
 base64 = "0.22"
 cef = { version = "=158.1.0", default-features = false, features = ["sandbox"] }

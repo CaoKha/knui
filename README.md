@@ -19,7 +19,7 @@ sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmo
 tests/run.sh sandbox
 ```
 
-Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList. It needs Node. Run it again to update them, and start knui again:
+Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList. It needs Node 22.13 or later. Run it again to update them, and start knui again:
 
 ```sh
 scripts/adblock.sh

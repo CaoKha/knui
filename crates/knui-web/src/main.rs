@@ -32,7 +32,7 @@ use knui_wire::{
 use rustix::process::{Signal, getpid, kill_process};
 use x11rb::protocol::xproto::Window;
 
-use adblock::Requests;
+use adblock::{Hiding, Requests};
 use handlers::{Outlet, Place};
 use questions::Reply;
 use x11::{Around, Display, WheelStep};
@@ -121,7 +121,12 @@ fn main() -> anyhow::Result<()> {
     let _ = cef::api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = Args::new();
     // Chromium starts this program again for each of its other processes.
-    let code = cef::execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+    let mut pages = Hiding::for_pages().map(handlers::pages);
+    let code = cef::execute_process(
+        Some(args.as_main_args()),
+        pages.as_mut(),
+        std::ptr::null_mut(),
+    );
     if code >= 0 {
         std::process::exit(code);
     }

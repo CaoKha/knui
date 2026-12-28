@@ -1,9 +1,15 @@
 <!doctype html><meta charset="utf-8"><title>Ads</title>
+<script>window.adsAllowed = true;</script>
 <body><h1>Article</h1>
+<p class="sponsored">Buy this</p>
+<iframe src="/ads-still"></iframe>
 <iframe src="http://ads.localhost:PORT/log/ad: frame"></iframe>
 <iframe src="http://cdn.localhost:PORT/ads-frame" sandbox="allow-scripts"></iframe>
 <script>
 const say = line => fetch("/log/" + encodeURIComponent(line));
+say(`box ${document.querySelector(".sponsored").offsetHeight ? "shows" : "hidden"}, adsAllowed ${window.adsAllowed}`);
+const empty = document.body.appendChild(document.createElement("iframe"));
+say(`empty frame, adsAllowed ${empty.contentWindow.adsAllowed}`);
 const load = (name, src) => {
   const script = document.createElement("script");
   script.onload = () => say(`${name} loaded`);

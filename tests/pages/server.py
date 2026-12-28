@@ -29,6 +29,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply((ROOT / f"{self.path[1:]}.html").read_text())
         if self.path == "/ads":
             return self.reply((ROOT / "ads.html").read_text().replace("PORT", sys.argv[1]))
+        if self.path == "/ads-still":
+            # A background isn't loaded for a box that is hidden.
+            boxes = "".join(f'<p class={name} style="background:url(/log/still-{name})">.</p>' for name in ("shown", "sponsored"))
+            return self.reply(f"<title>Still</title>{boxes}")
         if self.path == "/ads-redirect":
             return self.reply("", 302, [("Location", f"http://ads.localhost:{sys.argv[1]}/log/ad: redirect")])
         if self.path == "/ads-frame":

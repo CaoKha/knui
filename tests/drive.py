@@ -1,5 +1,5 @@
 """Drives the app on a private, invisible 3840x2160 GNOME display. Start it with run.sh."""
-import contextlib, fcntl, json, os, pathlib, random, shutil, signal, socket, statistics, subprocess, sys, threading, time
+import base64, contextlib, fcntl, json, os, pathlib, random, shutil, signal, socket, statistics, subprocess, sys, threading, time
 
 import gi
 gi.require_version("Gio", "2.0")
@@ -2090,9 +2090,11 @@ def ads(site):
     rules = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "knui/adblock"
     rules.mkdir(parents=True)
     (rules / "ublock.txt").write_text("||cdn.localhost^*replaced.js$script,redirect=noop.js\n")
-    (rules / "easylist.txt").write_text("||ads.localhost^\n")
+    (rules / "easylist.txt").write_text("||ads.localhost^\n127.0.0.1##.sponsored\n127.0.0.1##+js(deny-ads.js)\n")
     noop = {"name": "noop.js", "aliases": [], "kind": {"mime": "application/javascript"}, "content": "KCgpPT57fSkoKTs="}
-    (rules / "resources.json").write_text(json.dumps([noop]))
+    deny = {"name": "deny-ads.js", "aliases": [], "kind": {"mime": "application/javascript"},
+            "content": base64.b64encode(b'function denyAds() { Object.defineProperty(window, "adsAllowed", { value: false }); }').decode()}
+    (rules / "resources.json").write_text(json.dumps([noop, deny]))
     app = open_app(f"{SITE}/ads", "Ads")
     wait_for("worker", lambda: "worker " in site.read_text(), 10)
     wait_for("page", lambda: site.read_text().count(" loaded") + site.read_text().count(" failed") >= 6, 5)
@@ -2100,6 +2102,12 @@ def ads(site):
     check("ads don't load: not a script, frame, fetch or redirect, nor from a sandboxed frame or a worker",
           "ad: " not in said and all(f"{what} failed" in said for what in ("ad", "fetch", "redirect", "worker")))
     check("what is no ad loads, and a harmless file in place of one that the page needs", "harmless loaded" in said and "replaced loaded" in said)
+    check("the first page hides what the rules say, before its own scripts run", "box hidden, adsAllowed false" in said and "empty frame, adsAllowed false" in said)
+    kill(app)
+    gone("kill -9")
+    app = open_app(f"{SITE}/ads-still", "Still")
+    time.sleep(0.5)
+    check("a page without scripts hides it too", "still-shown" in site.read_text() and "still-sponsored" not in site.read_text())
     kill(app)
     gone("kill -9")
     shutil.rmtree(rules)

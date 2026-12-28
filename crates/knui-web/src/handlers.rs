@@ -11,7 +11,7 @@ use cef::*;
 use knui_wire::{Event, Key, Keys, PageId, ParentWindow, Shortcut};
 
 use crate::Input;
-use crate::adblock::{Harmless, Requests, Verdict};
+use crate::adblock::{Harmless, Hiding, Requests, Verdict};
 use crate::downloads::PageDownloads;
 use crate::questions::{PageDialogs, PageFiles, PageMenus, PagePermissions};
 
@@ -23,6 +23,11 @@ const BROKEN_FEATURES: &str = "WebAssemblyTrapHandler,ConnectionAllowlists";
 /// `scale` is how many pixels a dot of a page has.
 pub(crate) fn app(scale: f64, ready: SyncSender<()>) -> App {
     EngineApp::new(scale, Startup::new(ready))
+}
+
+/// For the processes of pages.
+pub(crate) fn pages(hiding: Hiding) -> App {
+    PagesApp::new(PageStart::new(Arc::new(hiding)))
 }
 
 /// The size of a window that a page opens without saying one, in points.
@@ -580,10 +585,13 @@ wrap_resource_request_handler! {
 /// What filter lists call a kind of request. None for a page: the user wants to go there.
 fn kind(kind: ResourceType) -> Option<&'static str> {
     Some(match kind {
-        ResourceType::MAIN_FRAME => return None,
-        ResourceType::SUB_FRAME => "subdocument",
+        ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME => return None,
+        ResourceType::SUB_FRAME | ResourceType::NAVIGATION_PRELOAD_SUB_FRAME => "subdocument",
         ResourceType::STYLESHEET => "stylesheet",
-        ResourceType::SCRIPT => "script",
+        ResourceType::SCRIPT
+        | ResourceType::WORKER
+        | ResourceType::SHARED_WORKER
+        | ResourceType::SERVICE_WORKER => "script",
         ResourceType::IMAGE | ResourceType::FAVICON => "image",
         ResourceType::FONT_RESOURCE => "font",
         ResourceType::OBJECT => "object",
@@ -592,4 +600,56 @@ fn kind(kind: ResourceType) -> Option<&'static str> {
         ResourceType::PING => "ping",
         _ => "other",
     })
+}
+
+/// What an expression says in a document, or nothing if it isn't text.
+fn text_in(document: &V8Context, expression: &str) -> String {
+    // CEF runs nothing without a place for both.
+    let (mut value, mut problem) = (None, None);
+    document.eval(
+        Some(&expression.into()),
+        None,
+        0,
+        Some(&mut value),
+        Some(&mut problem),
+    );
+    let text = value.filter(|value| value.is_string() == 1);
+    text.map(|text| CefString::from(&text.string_value()).to_string())
+        .unwrap_or_default()
+}
+
+wrap_app! {
+    struct PagesApp { start: RenderProcessHandler }
+
+    impl App {
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(self.start.clone())
+        }
+    }
+}
+
+wrap_render_process_handler! {
+    struct PageStart { hiding: Arc<Hiding> }
+
+    impl RenderProcessHandler {
+        fn on_context_created(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            context: Option<&mut V8Context>,
+        ) {
+            let (Some(frame), Some(context)) = (frame, context) else { return };
+            let url = CefString::from(&frame.url()).to_string();
+            // An empty frame has no address, but its page can write into it and use what it finds there.
+            let url = if url.starts_with("http") { url } else { text_in(context, "origin") };
+            if let Some(script) = self.hiding.script(&url) {
+                let (mut value, mut problem) = (None, None);
+                // As above, it needs a place for both.
+                context.eval(Some(&script.as_str().into()), None, 0, Some(&mut value), Some(&mut problem));
+                if let Some(problem) = problem {
+                    eprintln!("knui-web: a page may show ads: {}", CefString::from(&problem.message()));
+                }
+            }
+        }
+    }
 }

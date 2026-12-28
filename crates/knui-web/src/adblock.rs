@@ -1,4 +1,5 @@
-//! Which requests of pages are ads and trackers. `scripts/adblock.sh` gets the rules.
+//! Keeps ads and trackers out of pages: which requests are some, and what else pages hide and run against them.
+//! `scripts/adblock.sh` gets the rules.
 
 use std::env;
 use std::fs::{self, File};
@@ -7,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use adblock::Engine;
+use adblock::cosmetic_filter_cache::ProceduralOrActionFilter;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use adblock::request::Request;
 use adblock::resources::{PermissionMask, Resource};
@@ -21,9 +23,16 @@ const LISTS: [(&str, PermissionMask); 2] = [
     ("easylist.txt", PermissionMask::from_bits(0)),
 ];
 
-/// The folder with the rules. Chromium's other processes get it too, but not the engine's arguments.
-fn folder() -> Option<PathBuf> {
-    env::var_os(knui_wire::ADBLOCK).map(PathBuf::from)
+/// The rules of these types, or none if they can't be read.
+fn rules(rule_types: RuleTypes) -> Engine {
+    // Chromium's other processes have it too, but not the engine's arguments.
+    let Some(folder) = env::var_os(knui_wire::ADBLOCK).map(PathBuf::from) else {
+        return Engine::default();
+    };
+    read(&folder, rule_types).unwrap_or_else(|error| {
+        eprintln!("knui-web: blocks no ads until scripts/adblock.sh has run: {error:#}");
+        Engine::default()
+    })
 }
 
 fn read(folder: &Path, rule_types: RuleTypes) -> anyhow::Result<Engine> {
@@ -77,15 +86,7 @@ pub(crate) struct Requests(OnceLock<Engine>);
 impl Requests {
     /// Reads the rules, unless another thread has or does: then it waits for that.
     pub(crate) fn rules(&self) -> &Engine {
-        self.0.get_or_init(|| {
-            let Some(folder) = folder() else {
-                return Engine::default();
-            };
-            read(&folder, RuleTypes::NetworkOnly).unwrap_or_else(|error| {
-                eprintln!("knui-web: blocks no ads until scripts/adblock.sh has run: {error:#}");
-                Engine::default()
-            })
-        })
+        self.0.get_or_init(|| rules(RuleTypes::NetworkOnly))
     }
 
     /// `kind` is what filter lists call it, `from` the address of what asks for it.
@@ -99,6 +100,50 @@ impl Requests {
         }
         let harmless = result.redirect.as_deref().and_then(Harmless::from_address);
         harmless.map_or(Verdict::Block, Verdict::Replace)
+    }
+}
+
+/// The rules for what pages hide and run.
+pub(crate) struct Hiding(Engine);
+
+impl Hiding {
+    /// In the process that Chromium copies for each page, which can still read files then. So the pages share them.
+    pub(crate) fn for_pages() -> Option<Self> {
+        let has = |argument| env::args_os().any(|given| given == argument);
+        let copied = has("--type=zygote") && !has("--no-zygote-sandbox");
+        copied.then(|| Self(rules(RuleTypes::CosmeticOnly)))
+    }
+
+    /// What a document at this address runs before its own scripts. It leaves out the rules for all sites that name a
+    /// class or an id: there are 13,000, and to pick those that a page needs, it has to be watched.
+    pub(crate) fn script(&self, url: &str) -> Option<String> {
+        if !url.starts_with("http") {
+            return None;
+        }
+        let found = self.0.url_cosmetic_resources(url);
+        let mut css = String::new();
+        // A rule each: Chromium drops a whole rule for one selector that it doesn't know.
+        for selector in &found.hide_selectors {
+            css.extend([selector, "{display:none!important}\n"]);
+        }
+        let styles = found.procedural_actions.iter().filter_map(|action| {
+            let action: ProceduralOrActionFilter = serde_json::from_str(action).ok()?;
+            action.as_css()
+        });
+        for (selector, style) in styles {
+            css.extend([&selector, "{", &style, "}\n"]);
+        }
+        if css.is_empty() && found.injected_script.is_empty() {
+            return None;
+        }
+        let css = serde_json::Value::from(css);
+        // uBlock Origin's scripts expect `scriptletGlobals`. A sheet made like this isn't stopped by a site's own rules
+        // for styles.
+        Some(format!(
+            "(() => {{\nconst scriptletGlobals = {{}};\n{}\nconst sheet = new CSSStyleSheet();\n\
+             sheet.replaceSync({css});\ndocument.adoptedStyleSheets.push(sheet);\n}})();",
+            found.injected_script
+        ))
     }
 }
 
@@ -171,6 +216,27 @@ mod tests {
         let judge = |url| requests.judge(url, "https://news.example", "popup", "GET");
         assert_eq!(judge("https://ads.example/"), Verdict::Load);
         assert_eq!(judge("https://popup.example/"), Verdict::Block);
+    }
+
+    #[test]
+    fn a_page_hides_what_the_rules_for_its_site_say() {
+        let mut set = FilterSet::new(false);
+        let rules = "news.example##.sponsored\nnews.example##.ad:style(height: 0)\nshop.example##.banner\n\
+             news.example##.open:not(\nnews.example##.spy:style(background: url(//spy.example))";
+        set.add_filter_list(rules.into(), ParseOptions::default());
+        let hiding = Hiding(Engine::new_with_filter_set(set));
+        let script = hiding.script("https://www.news.example/today").unwrap();
+        assert!(
+            script.contains(".sponsored{display:none!important}"),
+            "{script}"
+        );
+        assert!(script.contains(".ad{height: 0}"), "{script}");
+        // Nor what would break the rules after it, or tell another site what the page has.
+        for left_out in [".banner", ".open", "spy"] {
+            assert!(!script.contains(left_out), "{script}");
+        }
+        assert_eq!(hiding.script("https://other.example/"), None);
+        assert_eq!(hiding.script("chrome-error://chromewebdata/"), None);
     }
 
     #[test]
