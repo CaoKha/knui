@@ -118,6 +118,7 @@ impl State {
     pub(crate) fn new(
         profile: PathBuf,
         downloads: PathBuf,
+        adblock: PathBuf,
         server: PathBuf,
         session: BTreeMap<String, String>,
         asked: Vec<Ask>,
@@ -130,7 +131,7 @@ impl State {
             menus: Menus::new(wake.clone()),
             notices: Notices::new(),
             next_menu: None,
-            web: Web::new(profile, downloads, wake),
+            web: Web::new(profile, downloads, adblock, wake),
             sidebar: Sidebar::default(),
             active: false,
             focused: None,

@@ -6,7 +6,7 @@ A desktop app for running coding agents beside live web pages. See [BRIEF.md](BR
 scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
 . scripts/env.sh && scripts/gently.sh cargo build --release
 target/release/knui ~/some/project https://example.com   # opens both, beside what was open before
-tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, exit, reopen, sandbox, terminals, spaces, tabs, panel, changes, browse, soak <seconds>
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, panel, changes, browse, soak <seconds>
 tests/run.sh agent                                  # a real Claude Code session, with your login
 tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own
@@ -17,6 +17,12 @@ The web engine only runs with Chromium's sandbox on, which needs an AppArmor pro
 ```sh
 sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/knui-web
 tests/run.sh sandbox
+```
+
+Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList. It needs Node. Run it again to update them, and start knui again:
+
+```sh
+scripts/adblock.sh
 ```
 
 To start it from the app menu, add it there once. The entry starts the build in this folder, so do it again if the folder moves:

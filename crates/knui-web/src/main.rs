@@ -3,6 +3,7 @@
 //! `knui-web <profile folder> <downloads folder>`. See `knui-wire` for what it reads and writes. CEF runs on threads of
 //! its own and its handlers only send [`Input`]s, so the main thread owns everything that changes.
 
+mod adblock;
 mod downloads;
 mod handlers;
 mod questions;
@@ -21,8 +22,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail, ensure};
 use cef::{
     BrowserHost, CefString, DownloadItemCallback, FileDialogCallback, ImplBrowser, ImplBrowserHost,
-    ImplDownloadItemCallback, ImplFrame, MouseEvent, RunContextMenuCallback, Settings, args::Args,
-    sys,
+    ImplDownloadItemCallback, ImplFrame, MouseEvent, RequestContext, RunContextMenuCallback,
+    Settings, args::Args, sys,
 };
 use knui_wire::{
     Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, Pick, Progress, Question,
@@ -31,6 +32,7 @@ use knui_wire::{
 use rustix::process::{Signal, getpid, kill_process};
 use x11rb::protocol::xproto::Window;
 
+use adblock::Requests;
 use handlers::{Outlet, Place};
 use questions::Reply;
 use x11::{Around, Display, WheelStep};
@@ -137,6 +139,13 @@ fn main() -> anyhow::Result<()> {
     // Before anything that waits, so that the engine also notices then that the app is gone.
     thread::spawn(move || read_commands(commands, &reader));
 
+    let requests = Arc::new(Requests::default());
+    let early = Arc::clone(&requests);
+    // Chromium needs longer to start than the rules to be read.
+    thread::spawn(move || {
+        early.rules();
+    });
+
     let lock = lock(profile)?;
     start_cef(&args, profile)?;
     let (display, wheel) = Display::connect()?;
@@ -146,10 +155,13 @@ fn main() -> anyhow::Result<()> {
             eprintln!("knui-web: no longer watches the wheel: {error}");
         }
     });
+    let context = handlers::profile(Arc::clone(&requests)).context("Chromium has no profile")?;
     let mut engine = Engine {
+        context,
         display,
         inputs,
         downloads: Path::new(downloads).into(),
+        requests,
         keyboard: Arc::default(),
         events,
         browsers: HashMap::new(),
@@ -276,9 +288,11 @@ struct Browser {
 
 /// Everything that changes while the app is there.
 struct Engine {
+    context: RequestContext,
     display: Display,
     inputs: SyncSender<Input>,
     downloads: Arc<Path>,
+    requests: Arc<Requests>,
     keyboard: Arc<Mutex<Option<PageId>>>,
     events: File,
     browsers: Browsers,
@@ -313,10 +327,11 @@ impl Engine {
                     place,
                     inputs: self.inputs.clone(),
                     downloads: Arc::clone(&self.downloads),
+                    requests: Arc::clone(&self.requests),
                     keyboard: Arc::clone(&self.keyboard),
                 };
                 ensure!(
-                    handlers::open(parent, &url, outlet),
+                    handlers::open(parent, &url, outlet, &mut self.context),
                     "Chromium opens no more pages"
                 );
                 self.browsers.insert(place, None);

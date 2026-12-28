@@ -1932,6 +1932,8 @@ def main():
         return login(pointer, site.log)
     if SCENARIO == "windows":
         return windows(pointer)
+    if SCENARIO == "ads":
+        return ads(site.log)
     if SCENARIO == "closing":
         return closing(site.log)
     if SCENARIO == "browse":
@@ -2081,6 +2083,31 @@ def closing(site):
         check(f"after {how}, the page had {saved}", saved == "saved as it closed: beforeunload visibilitychange pagehide")
         app.kill()
         gone("kill -9")
+
+
+def ads(site):
+    """The rules for ads decide what a page loads, from the first page after the start."""
+    rules = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "knui/adblock"
+    rules.mkdir(parents=True)
+    (rules / "ublock.txt").write_text("||cdn.localhost^*replaced.js$script,redirect=noop.js\n")
+    (rules / "easylist.txt").write_text("||ads.localhost^\n")
+    noop = {"name": "noop.js", "aliases": [], "kind": {"mime": "application/javascript"}, "content": "KCgpPT57fSkoKTs="}
+    (rules / "resources.json").write_text(json.dumps([noop]))
+    app = open_app(f"{SITE}/ads", "Ads")
+    wait_for("worker", lambda: "worker " in site.read_text(), 10)
+    wait_for("page", lambda: site.read_text().count(" loaded") + site.read_text().count(" failed") >= 6, 5)
+    said = site.read_text()
+    check("ads don't load: not a script, frame, fetch or redirect, nor from a sandboxed frame or a worker",
+          "ad: " not in said and all(f"{what} failed" in said for what in ("ad", "fetch", "redirect", "worker")))
+    check("what is no ad loads, and a harmless file in place of one that the page needs", "harmless loaded" in said and "replaced loaded" in said)
+    kill(app)
+    gone("kill -9")
+    shutil.rmtree(rules)
+    app = open_app(f"{SITE}/ads", "Ads")
+    wait_for("worker", lambda: "worker loaded" in site.read_text(), 10)
+    check("without rules everything loads, and the app says so", "ad: script" in site.read_text() and "blocks no ads" in app.log.read_text())
+    app.kill()
+    gone("kill -9")
 
 
 def login(pointer, site):

@@ -37,11 +37,17 @@ struct EventReader {
 
 impl Engine {
     /// Starts the engine that is beside the app, with its logins in `profile`. It saves files in
-    /// `downloads`. Calls `wake` after each event, and when the engine has quit.
-    pub(crate) fn start(profile: &Path, downloads: &Path, wake: Waker) -> anyhow::Result<Self> {
+    /// `downloads`, and finds the rules for ads in `adblock`. Calls `wake` after each event, and when the engine has quit.
+    pub(crate) fn start(
+        profile: &Path,
+        downloads: &Path,
+        adblock: &Path,
+        wake: Waker,
+    ) -> anyhow::Result<Self> {
         let program = env::current_exe()?.with_file_name("knui-web");
         let mut process = Program::new(&program)
             .args([profile, downloads])
+            .env(knui_wire::ADBLOCK, adblock)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Ctrl-C in a terminal then only reaches the app, and the engine can still save logins.

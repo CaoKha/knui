@@ -5,10 +5,13 @@ use std::path::Path;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use cef::wrapper::byte_read_handler::{ByteReadHandler, ByteStream};
+use cef::wrapper::stream_resource_handler::StreamResourceHandler;
 use cef::*;
 use knui_wire::{Event, Key, Keys, PageId, ParentWindow, Shortcut};
 
 use crate::Input;
+use crate::adblock::{Harmless, Requests, Verdict};
 use crate::downloads::PageDownloads;
 use crate::questions::{PageDialogs, PageFiles, PageMenus, PagePermissions};
 
@@ -53,6 +56,8 @@ pub(crate) struct Outlet {
     pub(crate) inputs: SyncSender<Input>,
     /// Where files are saved.
     pub(crate) downloads: Arc<Path>,
+    /// Tells ads from the rest.
+    pub(crate) requests: Arc<Requests>,
     /// The page that may take the keyboard. CEF asks on its own thread, and needs the answer at once.
     pub(crate) keyboard: Arc<Mutex<Option<PageId>>>,
 }
@@ -94,8 +99,21 @@ impl Outlet {
     }
 }
 
+/// The profile that pages use, without what `requests` blocks.
+pub(crate) fn profile(requests: Arc<Requests>) -> Option<RequestContext> {
+    request_context_cef_create_context_shared(
+        request_context_get_global_context().as_mut(),
+        Some(&mut ProfileRequests::new(requests)),
+    )
+}
+
 /// Starts opening a page, which [`Input::Created`] then reports.
-pub(crate) fn open(parent: ParentWindow, url: &str, outlet: Outlet) -> bool {
+pub(crate) fn open(
+    parent: ParentWindow,
+    url: &str,
+    outlet: Outlet,
+    profile: &mut RequestContext,
+) -> bool {
     // The app resizes the page to its window as soon as it is in there.
     let first_size = Rect {
         x: 0,
@@ -114,7 +132,7 @@ pub(crate) fn open(parent: ParentWindow, url: &str, outlet: Outlet) -> bool {
         Some(&url.into()),
         Some(&settings),
         None,
-        None,
+        Some(profile),
     ) == 1
 }
 
@@ -126,6 +144,14 @@ fn scale() -> f32 {
 /// The site of an address, as a user can safely read it.
 pub(crate) fn site(address: Option<&CefString>) -> String {
     CefString::from(&format_url_for_security_display(address)).to_string()
+}
+
+/// The address that a browser shows.
+fn address_of(browser: Option<&mut Browser>) -> String {
+    let frame = browser.and_then(|browser| browser.main_frame());
+    frame
+        .map(|frame| CefString::from(&frame.url()).to_string())
+        .unwrap_or_default()
 }
 
 /// The site that a browser shows.
@@ -283,6 +309,11 @@ wrap_life_span_handler! {
             const BLOCK: c_int = 1;
             let (Some(browser), Some(client)) = (browser, client) else { return BLOCK };
             if gesture == 0 {
+                return BLOCK;
+            }
+            let address = url.map(CefString::to_string).unwrap_or_default();
+            let from = address_of(Some(&mut *browser));
+            if self.outlet.requests.judge(&address, &from, "popup", "GET") != Verdict::Load {
                 return BLOCK;
             }
             let page = self.outlet.place.page();
@@ -482,4 +513,83 @@ wrap_request_handler! {
             self.outlet.send(Input::Crashed(self.outlet.place));
         }
     }
+}
+
+// Pages ask here, and so do their service workers, which belong to no page.
+wrap_request_context_handler! {
+    struct ProfileRequests { requests: Arc<Requests> }
+
+    impl RequestContextHandler {
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _is_navigation: c_int,
+            _is_download: c_int,
+            initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            let from = initiator.map(CefString::to_string).unwrap_or_default();
+            // A sandboxed frame has no address that says whose it is.
+            let from = if from.starts_with("http") { from } else { address_of(browser) };
+            let request = request?;
+            let url = CefString::from(&request.url()).to_string();
+            let method = CefString::from(&request.method()).to_string();
+            match self.requests.judge(&url, &from, kind(request.resource_type())?, &method) {
+                Verdict::Load => None,
+                Verdict::Block => Some(BlockedRequest::new(None)),
+                Verdict::Replace(harmless) => Some(BlockedRequest::new(Some(harmless))),
+            }
+        }
+    }
+}
+
+// A request that is answered here, or not at all.
+wrap_resource_request_handler! {
+    struct BlockedRequest { harmless: Option<Harmless> }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            if self.harmless.is_some() { ReturnValue::CONTINUE } else { ReturnValue::CANCEL }
+        }
+
+        fn resource_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<ResourceHandler> {
+            let Harmless { mime, content } = self.harmless.clone()?;
+            let content = Arc::new(Mutex::new(ByteStream::new(content)));
+            let content = stream_reader_create_for_handler(Some(&mut ByteReadHandler::new(content)));
+            let mut headers = CefStringMultimap::new();
+            // Else a page that asks for it with CORS doesn't get it.
+            headers.append("Access-Control-Allow-Origin", "*");
+            Some(StreamResourceHandler::new(200, "OK".into(), mime, Some(headers), content))
+        }
+    }
+}
+
+/// What filter lists call a kind of request. None for a page: the user wants to go there.
+fn kind(kind: ResourceType) -> Option<&'static str> {
+    Some(match kind {
+        ResourceType::MAIN_FRAME => return None,
+        ResourceType::SUB_FRAME => "subdocument",
+        ResourceType::STYLESHEET => "stylesheet",
+        ResourceType::SCRIPT => "script",
+        ResourceType::IMAGE | ResourceType::FAVICON => "image",
+        ResourceType::FONT_RESOURCE => "font",
+        ResourceType::OBJECT => "object",
+        ResourceType::MEDIA => "media",
+        ResourceType::XHR => "xmlhttprequest",
+        ResourceType::PING => "ping",
+        _ => "other",
+    })
 }

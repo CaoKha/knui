@@ -117,6 +117,7 @@ fn main() -> anyhow::Result<()> {
         .context("no home folder")?;
     let folders = rune::dirs::AppDirs::new("knui").context("no home folder")?;
     let profile = folders.data().join("web");
+    let adblock = folders.data().join("adblock");
     // Private: it holds the logins, encrypted with a key that isn't secret.
     DirBuilder::new()
         .recursive(true)
@@ -158,6 +159,7 @@ fn main() -> anyhow::Result<()> {
         State::new(
             profile,
             downloads,
+            adblock,
             server,
             session,
             asked,

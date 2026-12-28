@@ -25,6 +25,8 @@ const EVENTS: usize = 256;
 pub(crate) struct Web {
     profile: PathBuf,
     downloads: PathBuf,
+    /// The rules for ads, which `scripts/adblock.sh` puts there.
+    adblock: PathBuf,
     wake: Waker,
     engine: Option<Running>,
     /// How many engines there were. Each numbers its questions from the start.
@@ -248,10 +250,11 @@ impl Download {
 }
 
 impl Web {
-    pub(crate) fn new(profile: PathBuf, downloads: PathBuf, wake: Waker) -> Self {
+    pub(crate) fn new(profile: PathBuf, downloads: PathBuf, adblock: PathBuf, wake: Waker) -> Self {
         let mut web = Self {
             profile,
             downloads,
+            adblock,
             wake,
             engine: None,
             engines: 0,
@@ -290,7 +293,12 @@ impl Web {
     /// Starts an engine, which then opens the pages again.
     pub(crate) fn start_engine(&mut self) {
         self.engines += 1;
-        self.engine = match Engine::start(&self.profile, &self.downloads, self.wake.clone()) {
+        self.engine = match Engine::start(
+            &self.profile,
+            &self.downloads,
+            &self.adblock,
+            self.wake.clone(),
+        ) {
             Ok(engine) => Some(Running {
                 engine,
                 since: Instant::now(),

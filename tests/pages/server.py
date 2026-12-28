@@ -27,6 +27,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply("<title>Home</title><h1>Logged in</h1>" if who else FORM)
         if self.path in ("/browse", "/closing", "/popup"):
             return self.reply((ROOT / f"{self.path[1:]}.html").read_text())
+        if self.path == "/ads":
+            return self.reply((ROOT / "ads.html").read_text().replace("PORT", sys.argv[1]))
+        if self.path == "/ads-redirect":
+            return self.reply("", 302, [("Location", f"http://ads.localhost:{sys.argv[1]}/log/ad: redirect")])
+        if self.path == "/ads-frame":
+            return self.reply(f'<script src="http://ads.localhost:{sys.argv[1]}/log/ad: script of a sandboxed frame"></script>')
+        if self.path == "/ads-worker.js":
+            worker = f'onmessage = () => fetch("http://ads.localhost:{sys.argv[1]}/log/ad: worker", {{ mode: "no-cors" }}).then(() => fetch("/log/worker loaded"), () => fetch("/log/worker failed"));'
+            return self.reply(worker, headers=[("Content-Type", "text/javascript")])
         if self.path == "/file":
             print("file asked for", flush=True)
             return self.reply("saved", headers=[("Content-Disposition", "attachment; filename=report.txt")])

@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 pub use question::{Answer, FileKind, MenuLine, Pick, Question, QuestionId, Use};
 pub use shortcut::{Key, Keys, Shortcut};
 
+/// The environment variable that tells the engine and Chromium's processes the folder with the rules for ads.
+pub const ADBLOCK: &str = "KNUI_ADBLOCK";
+
 /// A web page. The app picks the number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PageId(pub u32);

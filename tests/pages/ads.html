@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Ads</title>
+<body><h1>Article</h1>
+<iframe src="http://ads.localhost:PORT/log/ad: frame"></iframe>
+<iframe src="http://cdn.localhost:PORT/ads-frame" sandbox="allow-scripts"></iframe>
+<script>
+const say = line => fetch("/log/" + encodeURIComponent(line));
+const load = (name, src) => {
+  const script = document.createElement("script");
+  script.onload = () => say(`${name} loaded`);
+  script.onerror = () => say(`${name} failed`);
+  script.src = src;
+  document.body.append(script);
+};
+load("ad", "http://ads.localhost:PORT/log/ad: script");
+load("harmless", "http://cdn.localhost:PORT/log/arrived: harmless");
+load("redirect", "/ads-redirect");
+load("replaced", "http://cdn.localhost:PORT/log/ad: replaced.js");
+fetch("http://ads.localhost:PORT/log/ad: fetch", { mode: "no-cors" }).then(() => say("fetch loaded"), () => say("fetch failed"));
+navigator.serviceWorker.register("/ads-worker.js").then(() => navigator.serviceWorker.ready).then(({ active }) => active.postMessage("go"));
+</script>
