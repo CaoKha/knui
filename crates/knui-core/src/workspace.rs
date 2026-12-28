@@ -2,8 +2,10 @@
 //! what it asks for. So a crash at any point leaves a layout that says what still has to be done.
 
 use std::collections::HashMap;
+use std::fs;
 use std::mem::take;
 
+use crate::project::{name, project};
 use crate::wire;
 use crate::{Layout, PaneId, Space, State, Terminal};
 
@@ -138,9 +140,34 @@ impl Workspace {
         match self.terminals.get_mut(&pane) {
             Some(terminal) => terminal.update(known),
             None => {
-                let terminal = Terminal { known, since: None };
-                self.terminals.insert(pane, terminal);
+                self.terminals.insert(pane, Terminal::new(known));
             }
+        }
+        self.follow(pane);
+    }
+
+    /// Moves a space to the project that the user goes to with a shell in it. In a folder of the same one it
+    /// stays as it is.
+    fn follow(&mut self, pane: PaneId) {
+        let Some(space) = self.layout.space_of(pane) else {
+            return;
+        };
+        let panes = space.tabs().iter().flat_map(|tab| tab.root().panes());
+        // A space with one shell belongs where that is, also if it went there before the app was here.
+        let alone = panes.count() == 1;
+        let terminal = self.terminals.get_mut(&pane);
+        let Some(to) = terminal.and_then(|terminal| terminal.moved(alone)) else {
+            return;
+        };
+        let from = fs::canonicalize(space.folder());
+        let stays = from.is_ok_and(|from| project(&from) == to);
+        // The shell can be in a folder that is deleted.
+        if !stays
+            && to.is_dir()
+            && let Some(to) = to.to_str()
+        {
+            self.changes += 1;
+            self.layout.move_space(pane, name(to), to.to_owned());
         }
     }
 
@@ -174,7 +201,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Activity, Status};
+    use crate::wire::{Activity, Foreground, Status};
 
     fn terminal(state: State) -> wire::Terminal {
         wire::Terminal {
@@ -196,6 +223,71 @@ mod tests {
         assert_eq!(workspace.next_save(), None, "one at a time");
         workspace.saved();
         assert_eq!(workspace.next_save(), None);
+    }
+
+    #[test]
+    fn a_space_follows_its_shell_to_another_project() {
+        let root = std::env::temp_dir().join(format!("knui-follow-{}", std::process::id()));
+        for folder in ["old/.git", "old/src", "new/.git", "new/src"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let folder = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        let runs = |pid, name: &str| wire::Terminal {
+            foreground: Some(Foreground {
+                pid,
+                name: "a program".into(),
+                folder: root.join(name),
+            }),
+            ..running()
+        };
+        let mut workspace = Workspace::new(Layout::default());
+        let first = workspace
+            .change()
+            .open_space("mine".into(), folder("old/src"), Vec::new());
+        let mut after = |pane, pid, to| {
+            workspace.update(pane, runs(pid, to));
+            let space = &workspace.layout.spaces()[0];
+            (space.name.clone(), space.folder().to_owned())
+        };
+        let stays = ("mine".to_owned(), root.join("old/src"));
+        assert_eq!(after(first, 7, "old/src"), stays);
+        assert_eq!(after(first, 7, "old"), stays, "the same repository");
+        assert_eq!(after(first, 8, "new"), stays, "not its shell");
+        let new = ("new".to_owned(), root.join("new"));
+        assert_eq!(after(first, 7, "new/src"), new);
+        // In no repository.
+        let plain = ("usr".to_owned(), "/usr".into());
+        assert_eq!(after(first, 7, "/usr"), plain);
+        assert_eq!(after(first, 7, "/gone"), plain, "a deleted folder");
+
+        let second = workspace.change().open_tab(first, Vec::new()).unwrap();
+        let agent = workspace.change().open_tab(first, agent()).unwrap();
+        let mut name_after = |to| {
+            workspace.update(second, runs(7, to));
+            workspace.layout.spaces()[0].name.clone()
+        };
+        assert_eq!(name_after("old"), "usr", "where it started");
+        assert_eq!(name_after("new"), "new");
+        assert_eq!(name_after("old"), "old");
+        let mut terminals = workspace.layout.terminals();
+        let (.., starts) = terminals.find(|(pane, ..)| *pane == agent).unwrap();
+        assert_eq!(starts, "/usr", "an agent stays where it was opened");
+        drop(terminals);
+
+        // Only a shell that goes to another project moves its space.
+        workspace.update(first, runs(7, "new/src"));
+        assert_eq!(workspace.layout.spaces()[0].name, "new");
+        workspace.update(second, runs(7, "old/src"));
+        assert_eq!(workspace.layout.spaces()[0].name, "new");
+
+        // It went there before the app was here.
+        let alone = workspace
+            .change()
+            .open_space("mine".into(), folder("old"), Vec::new());
+        workspace.update(alone, runs(7, "new"));
+        assert_eq!(workspace.layout.space_of(alone).unwrap().name, "new");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

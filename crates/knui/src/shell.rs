@@ -2,13 +2,13 @@
 //! pages, the terminals and the keyboard follow it.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, mem};
 
 use knui_core::{
     Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View, ViewId,
+    name,
 };
 use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
 use rune::{
@@ -906,12 +906,6 @@ fn open(layout: &mut Layout, ask: Ask) -> PaneId {
             layout.open_page(url).expect("a space shows")
         }
     }
-}
-
-/// The name of a space for a folder.
-fn name(folder: &str) -> String {
-    let name = Path::new(folder).file_name().and_then(OsStr::to_str);
-    name.unwrap_or(folder).to_owned()
 }
 
 pub(crate) fn pick_folder(tx: &mut Tx) {

@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use knui_core::repository;
+
 /// How often the folders are read at most.
 const PAUSE: Duration = Duration::from_secs(2);
 
@@ -43,14 +45,6 @@ impl Branches {
         self.known = known;
         Ok(changed)
     }
-}
-
-/// The repository that a folder is in, and its `.git`.
-pub(crate) fn repository(folder: &Path) -> Option<(&Path, PathBuf)> {
-    folder.ancestors().find_map(|root| {
-        let git = root.join(".git");
-        git.exists().then_some((root, git))
-    })
 }
 
 /// None outside of a repository, and when no branch is checked out.

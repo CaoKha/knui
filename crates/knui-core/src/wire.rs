@@ -82,6 +82,15 @@ pub struct Terminal {
     pub foreground: Option<Foreground>,
 }
 
+impl Terminal {
+    /// Where the user's shell is, while it waits for a command.
+    pub(crate) fn shell_folder(&self) -> Option<&str> {
+        let front = self.foreground.as_ref()?;
+        let waits = self.command.is_empty() && self.state == State::Running { pid: front.pid };
+        front.folder.to_str().filter(|_| waits)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     #[default]

@@ -20,6 +20,19 @@ pub struct Pane {
     pub id: PaneId,
     /// What it runs, or nothing for the user's shell.
     pub command: Vec<String>,
+    /// Where its command starts, if its space has moved away from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+}
+
+impl Pane {
+    fn new(id: PaneId, command: Vec<String>) -> Self {
+        Self {
+            id,
+            command,
+            folder: None,
+        }
+    }
 }
 
 /// A web page. Its number is none of a terminal.
@@ -239,7 +252,7 @@ impl SavedSpace {
             let root = root.filter_map(&mut |pane| match pane {
                 SavedPane::Terminal(pane) => Some(pane),
                 SavedPane::Old { id, content } => match content {
-                    OldContent::Terminal { command } => Some(Pane { id, command }),
+                    OldContent::Terminal { command } => Some(Pane::new(id, command)),
                     OldContent::Page { url } => {
                         left_focus = left_focus.or((id == focused).then_some(panel.views.len()));
                         panel.views.push(View::Page(Page { id, url }));
@@ -300,6 +313,20 @@ impl<P> Node<P> {
 }
 
 impl Node {
+    /// Its commands start in this folder, unless they have one already.
+    fn stay_in(&mut self, folder: &str) {
+        match self {
+            Node::Pane(pane) if pane.command.is_empty() => {}
+            Node::Pane(pane) => {
+                pane.folder.get_or_insert_with(|| folder.to_owned());
+            }
+            Node::Split { first, second, .. } => {
+                first.stay_in(folder);
+                second.stay_in(folder);
+            }
+        }
+    }
+
     /// Its panes, from left to right and top to bottom.
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
         let mut waiting = vec![self];
@@ -555,7 +582,10 @@ impl Layout {
     pub fn terminals(&self) -> impl Iterator<Item = (PaneId, &[String], &str)> {
         self.spaces.iter().flat_map(|space| {
             let panes = space.tabs.iter().flat_map(|tab| tab.root.panes());
-            panes.map(|pane| (pane.id, &pane.command[..], &*space.folder))
+            panes.map(|pane| {
+                let folder = pane.folder.as_ref().unwrap_or(&space.folder);
+                (pane.id, &pane.command[..], &**folder)
+            })
         })
     }
 
@@ -708,6 +738,17 @@ impl Layout {
         }
     }
 
+    /// Gives the space of a terminal another folder. An agent in it still starts where it did.
+    pub(crate) fn move_space(&mut self, id: PaneId, name: String, folder: String) {
+        if let Some((space, _)) = self.find_terminal(id) {
+            let space = &mut self.spaces[space];
+            for tab in &mut space.tabs {
+                tab.root.stay_in(&space.folder);
+            }
+            (space.name, space.folder) = (name, folder);
+        }
+    }
+
     pub fn set_url(&mut self, id: PaneId, url: String) {
         let views = self
             .spaces
@@ -789,7 +830,7 @@ impl Layout {
         self.spaces.push(Space {
             name: "Recovered".to_owned(),
             folder,
-            tabs: vec![Tab::with(Node::Pane(Pane { id, command }))],
+            tabs: vec![Tab::with(Node::Pane(Pane::new(id, command)))],
             shown: 0,
             panel: Panel::default(),
         });
@@ -813,10 +854,7 @@ impl Layout {
     }
 
     fn new_pane(&mut self, command: Vec<String>) -> Pane {
-        Pane {
-            id: self.new_id(),
-            command,
-        }
+        Pane::new(self.new_id(), command)
     }
 
     fn find(&self, id: PaneId) -> Option<Place> {

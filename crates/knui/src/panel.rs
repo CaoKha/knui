@@ -209,7 +209,7 @@ impl Panel {
 }
 
 fn root(folder: &Path) -> Option<PathBuf> {
-    let (root, _) = branches::repository(folder)?;
+    let (root, _) = knui_core::repository(folder)?;
     Some(root.to_owned())
 }
 

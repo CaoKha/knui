@@ -100,6 +100,10 @@ fn programs(app: &mut App, folder: &Path) {
     let why = "there is no folder /no/such/folder".to_owned();
     app.is(nowhere, State::Failed(why));
     println!("PASS: says why a program is not there");
+    let shell_there = app.open(Path::new("/usr/gone/folder"), Vec::new());
+    app.wait_for("shell", |app| works_in(app, shell_there, Path::new("/usr")));
+    app.close(shell_there);
+    println!("PASS: a shell opens in the nearest folder that is still there");
 
     let last = app.open(folder, shell("seq 100000; echo the end"));
     app.is(last, State::Ended { code: Some(0) });

@@ -910,6 +910,29 @@ def tabs(pointer):
     check(f"without a name it is called what is in it: {named}", named is None)
     lines = len((pathlib.Path(second) / "after-renaming").read_text())
     check(f"the terminal has the keyboard again each time: {lines}", lines == 6)
+
+    third = new_folder("third")
+    subprocess.run(["git", "init", "-q", "-b", "main", third], check=True)
+    (pathlib.Path(third) / "inside").mkdir()
+
+    def go(folder):
+        """Goes there with the shell. Returns what the spaces are called then."""
+        pointer.type(f"cd {folder}")
+        pointer.key(ENTER)
+        time.sleep(1.5)
+        return [space["name"] for space in layout()["spaces"]]
+    named = [go(third), go("inside")]
+    check(f"a space follows its shell to another project, but not to a folder inside it: {named}", named == [["first", "third"]] * 2)
+    screenshot("moved")
+    pointer.key(CTRL, SHIFT, ord("t"))
+    wait_for("a tab there", lambda: len(programs()) == 3, 5)
+    time.sleep(0.5)
+    opened = os.readlink(f"/proc/{programs()[max(programs(), key=int)]}/cwd")
+    check(f"a new tab opens there: {opened}", opened == str(third))
+    pointer.key(CTRL, SHIFT, ord("w"))
+    wait_for("the tab closed", lambda: len(programs()) == 2, 5)
+    named = go(second)
+    check(f"and it comes back: {named}", named == ["first", "second"])
     time.sleep(1)
     screenshot("page")
     click_at(pointer, left + panel_side() + GAP + 14, top + TOP // 2)

@@ -323,9 +323,12 @@ impl Server {
             if self.terminals.contains_key(&pane) {
                 continue;
             }
-            // The user's shell opens where the last one was, also after the computer was off.
-            let last = self.store.last(pane).filter(|_| command.is_empty());
-            let folder = last.unwrap_or(folder);
+            // The user's shell opens where the last one was, also after the computer was off. An agent
+            // must not work in another folder than its own.
+            let folder = match command {
+                [] => self.store.last(pane).unwrap_or_else(|| nearest(folder)),
+                _ => folder,
+            };
             let keep = self.systemd.as_ref();
             let keep = keep.map(|systemd| Keep::new(systemd, pane));
             let origin = Origin::New(Box::new(New {
@@ -390,6 +393,13 @@ fn save(store: &mut Store, text: String) -> anyhow::Result<Saved> {
     })
 }
 
+/// The folder, or else the first one above it that is still there.
+fn nearest(folder: &str) -> &str {
+    let mut above = Path::new(folder).ancestors();
+    let there = above.find(|folder| folder.is_dir());
+    there.and_then(Path::to_str).unwrap_or("/")
+}
+
 impl Entry {
     fn new(runner: Post<Order>) -> Self {
         Self {
@@ -413,14 +423,5 @@ impl Entry {
         if !mem::replace(&mut self.closing, true) {
             self.runner.send(Order::Close);
         }
-    }
-}
-
-impl Terminal {
-    /// Where the user's shell is, while it waits for a command.
-    fn shell_folder(&self) -> Option<&str> {
-        let front = self.foreground.as_ref()?;
-        let waits = self.command.is_empty() && self.state == State::Running { pid: front.pid };
-        front.folder.to_str().filter(|_| waits)
     }
 }

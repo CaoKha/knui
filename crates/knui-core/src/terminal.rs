@@ -1,8 +1,10 @@
 //! What the app makes of what knui-server says about a terminal.
 
 use std::fs;
+use std::path::Path;
 use std::time::Instant;
 
+use crate::project::project;
 use crate::wire::{self, Activity, State};
 
 const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "nu"];
@@ -13,9 +15,19 @@ pub struct Terminal {
     pub known: wire::Terminal,
     /// Since when its program does what it says. None if it did before the app was there.
     pub since: Option<Instant>,
+    /// Where the user's shell last waited for a command.
+    shell: Option<String>,
 }
 
 impl Terminal {
+    pub(crate) fn new(known: wire::Terminal) -> Self {
+        Self {
+            known,
+            since: None,
+            shell: None,
+        }
+    }
+
     pub fn activity(&self) -> Option<Activity> {
         activity(&self.known)
     }
@@ -26,6 +38,21 @@ impl Terminal {
             self.since = Some(Instant::now());
         }
         self.known = known;
+    }
+
+    /// The project that the user's shell went to since the last call. `alone` says whether the first one
+    /// counts too.
+    pub(crate) fn moved(&mut self, alone: bool) -> Option<&Path> {
+        let folder = self.known.shell_folder()?;
+        if self.shell.as_deref() == Some(folder) {
+            return None;
+        }
+        let to = project(Path::new(folder));
+        let goes = match self.shell.replace(folder.to_owned()) {
+            Some(last) => project(Path::new(&last)) != to,
+            None => alone,
+        };
+        goes.then_some(to)
     }
 
     /// The name of the program in it, by its own word if it gave one.
@@ -89,7 +116,7 @@ mod tests {
                 }),
                 ..wire::Terminal::default()
             };
-            Terminal { known, since: None }.at_work()
+            Terminal::new(known).at_work()
         };
         let runs = || State::Running { pid: NONE };
         assert!(at_work(runs(), Some((NONE, "bash"))).is_empty());
