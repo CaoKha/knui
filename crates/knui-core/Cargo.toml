@@ -5,8 +5,26 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+anyhow = "1"
+dirs = "6"
+knui-terminal.workspace = true
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "stdio", "termios"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
 
 [dev-dependencies]
-serde_json = "1"
+rustc-hash = "2"
+
+[[test]]
+name = "crash"
+harness = false
+
+[[test]]
+name = "recovery"
+harness = false
+
+[[test]]
+name = "server"
+harness = false

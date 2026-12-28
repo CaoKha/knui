@@ -708,6 +708,17 @@ impl Layout {
         });
     }
 
+    /// Has a terminal removed that has no pane and has ended. No pane gets its number.
+    pub(crate) fn remove(&mut self, id: PaneId) {
+        self.next = self.next.max(id.0.saturating_add(1));
+        self.closing.push(id);
+    }
+
+    /// The program of a closed terminal is gone.
+    pub(crate) fn closed(&mut self, id: PaneId) {
+        self.closing.retain(|closing| *closing != id);
+    }
+
     fn new_id(&mut self) -> PaneId {
         let id = PaneId(self.next);
         self.next += 1;
@@ -927,6 +938,7 @@ mod tests {
         let mut layout = Layout::default();
         let old = layout.open_space("a".into(), "/".into(), shell());
         layout.close(old);
+        layout.closed(old);
         let mut layout = reopened(&layout);
         assert_ne!(layout.open_space("a".into(), "/".into(), shell()), old);
         layout.adopt(PaneId(40), Vec::new(), "/".into());
