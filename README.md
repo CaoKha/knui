@@ -19,6 +19,13 @@ sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmo
 tests/run.sh sandbox
 ```
 
+To start it from the app menu, add it there once. The entry starts the build in this folder, so do it again if the folder moves:
+
+```sh
+install -Dm 644 packaging/knui.svg ~/.local/share/icons/hicolor/scalable/apps/knui.svg
+sed "s|^Exec=.*|Exec=$PWD/target/release/knui|" packaging/knui.desktop > ~/.local/share/applications/knui.desktop
+```
+
 Pages save files in your downloads folder. The panel reads changes with `git`, and pull requests and issues with [`gh`](https://cli.github.com) and its login, from the host that `gh` uses by default. Their pages open in the app's own browser, so for private repositories sign in to GitHub there once.
 
 ## Not there yet

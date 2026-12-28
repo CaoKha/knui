@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=knui
+Comment=Coding agents beside live web pages
+Exec=knui
+Icon=knui
+Terminal=false
+Categories=Development;
+StartupWMClass=knui
