@@ -64,6 +64,14 @@ impl Deed {
             Self::RenameTab(_) => "Rename tab",
         }
     }
+
+    fn icon(self) -> &'static Icon {
+        match self {
+            Self::NewWorktree | Self::OpenWorktree => &icons::GIT_BRANCH,
+            Self::RemoveWorktree | Self::Close => &icons::X,
+            Self::RenameTab(_) => &icons::SQUARE_PEN,
+        }
+    }
 }
 
 impl Menu {
@@ -151,8 +159,8 @@ pub(crate) enum Offer {
     New(Menu, Vec<Pick>),
     /// What a page waits for, with Chromium's number for each row that can be chosen.
     OfPage(QuestionId, Vec<Option<i32>>),
-    /// For a pane, or for its tab or space.
-    OfPane(PaneId, Vec<Deed>),
+    /// For a pane, or for its tab or space. None is a line between two.
+    OfPane(PaneId, Vec<Option<Deed>>),
 }
 
 pub(crate) enum Choice {
@@ -171,7 +179,7 @@ impl Offer {
                 let chosen = row.and_then(|row| *ids.get(row)?);
                 Some(Choice::OfPage(*question, chosen))
             }
-            Self::OfPane(pane, deeds) => Some(Choice::OfPane(*pane, *deeds.get(row?)?)),
+            Self::OfPane(pane, deeds) => Some(Choice::OfPane(*pane, (*deeds.get(row?)?)?)),
         }
     }
 }
@@ -221,12 +229,13 @@ impl Menus {
     pub(crate) fn open_deeds(
         &mut self,
         pane: PaneId,
-        deeds: Vec<Deed>,
+        deeds: Vec<Option<Deed>>,
         at: PointerPress,
         scale: f32,
     ) {
         let place = |size| PopupPlacement::at_point(at.x, at.y, size);
-        let rows = deeds.iter().map(|deed| Row::of_deed(*deed)).collect();
+        let row = |deed: &Option<Deed>| deed.map_or(Row::Separator, Row::of_deed);
+        let rows = deeds.iter().map(row).collect();
         self.open(Offer::OfPane(pane, deeds), rows, place, scale);
     }
 
@@ -316,6 +325,8 @@ enum Row {
         /// The keys that do the same.
         keys: Option<(Shortcut, &'static str)>,
         usable: bool,
+        /// Whether it deletes something.
+        deletes: bool,
     },
 }
 
@@ -326,15 +337,17 @@ impl Row {
             name: pick.name().to_owned(),
             keys: pick.keys(),
             usable: true,
+            deletes: false,
         }
     }
 
     fn of_deed(deed: Deed) -> Self {
         Self::Choice {
-            icon: None,
+            icon: Some((deed.icon(), None)),
             name: deed.name().to_owned(),
             keys: None,
             usable: true,
+            deletes: matches!(deed, Deed::RemoveWorktree),
         }
     }
 
@@ -348,6 +361,7 @@ impl Row {
                     name,
                     keys: None,
                     usable,
+                    deletes: false,
                 };
                 (Some(id), row)
             }
@@ -423,7 +437,7 @@ fn view(rows: &Rows, _: &mut Cx<Rows>) -> El {
         .h_full()
         .padding(EDGE)
         .radius(8.0)
-        .fill(look.raised)
+        .fill(look.surface)
         .border(LINE, look.border)
         .focusable(true)
         .no_focus_ring()
@@ -439,6 +453,7 @@ fn line(at: usize, shown: &Row, lit: bool) -> El {
         name,
         keys,
         usable,
+        deletes,
     } = shown
     else {
         let line = el().w_full().h(LINE).fill(look.on());
@@ -454,11 +469,11 @@ fn line(at: usize, shown: &Row, lit: bool) -> El {
         .radius(4.0)
         // Time stands still in a menu's window, so a light that fades in would never show.
         .motion(Spring::NONE)
-        .children(icon.map(|icon| sign(icon, 14.0)))
+        .children(icon.map(|icon| sign(icon, 16.0)))
         .child(
             text(name.clone())
                 .font(PLAIN)
-                .color(look.text)
+                .color(if *deletes { look.error } else { look.text })
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),

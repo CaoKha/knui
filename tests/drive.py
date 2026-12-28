@@ -1556,14 +1556,15 @@ def deed(pointer, space, name):
     folder = pathlib.Path(layout()["spaces"][space]["folder"])
     # The folders of the tests are in the repository of Knui.
     git = next(git for git in (folder / ".git" for folder in (folder, *folder.parents)) if git.exists())
-    offered = ["New worktree", "Open worktree", *(["Remove worktree"] if git.is_file() else []), "Close space"]
+    # A line is before what closes.
+    down = {"New worktree": 0, "Open worktree": 28, "Remove worktree": 65, "Close space": 93 if git.is_file() else 65}
     x, y = left + 60, top + TOP + 32 + 4 + 33 * space + 16
     click_at(pointer, x, y, 0x111)
     time.sleep(0.5)
     # Each takes seconds.
     if not (OUT / f"{SCENARIO}-{STAMP}-menu-{len(offered)}.png").exists():
-        screenshot(f"menu-{len(offered)}")
-    click_at(pointer, x + 60, y + 5 + 28 * offered.index(name) + 14)
+        screenshot(f"menu-{'worktree' if git.is_file() else 'space'}")
+    click_at(pointer, x + 60, y + 5 + down[name] + 14)
     time.sleep(0.5)
 
 

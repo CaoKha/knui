@@ -678,19 +678,19 @@ impl State {
         let repository = space.and_then(|space| repository(space.folder()));
         let mut deeds = Vec::new();
         if let Some((_, git)) = repository {
-            deeds.extend([Deed::NewWorktree, Deed::OpenWorktree]);
+            deeds.extend([Some(Deed::NewWorktree), Some(Deed::OpenWorktree), None]);
             if removal::is_linked(&git) {
-                deeds.push(Deed::RemoveWorktree);
+                deeds.push(Some(Deed::RemoveWorktree));
             }
         }
-        deeds.push(Deed::Close);
+        deeds.push(Some(Deed::Close));
         self.menus.open_deeds(pane, deeds, at, tx.scale());
     }
 
     /// Offers to rename the tab of a terminal, with the field in this place.
     pub(crate) fn offer_name(&mut self, pane: PaneId, place: Place, at: PointerPress, tx: &mut Tx) {
         self.close_menu();
-        let deeds = vec![Deed::RenameTab(place)];
+        let deeds = vec![Some(Deed::RenameTab(place))];
         self.menus.open_deeds(pane, deeds, at, tx.scale());
     }
 
