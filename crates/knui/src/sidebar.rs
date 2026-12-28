@@ -311,6 +311,7 @@ fn space_line(s: &State, space: &Space, chosen: bool) -> El {
         )
         .child(row().grow(1.0).min_w(0.0).justify_end().children(branch))
         .on_press(move |s: &mut State, tx: &mut Tx| s.go(focused, tx))
+        .on_secondary_press(move |s: &mut State, at, tx| s.offer_deeds(focused, at, tx))
 }
 
 fn question(Closing { pane, programs }: &Closing) -> El {

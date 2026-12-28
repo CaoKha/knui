@@ -1,13 +1,15 @@
-//! What the + buttons offer, and a right click in a page. A menu is a window of its own, as a page
-//! would cover it in this one.
+//! What the + buttons offer, and a right click in a page or on a space. A menu is a window of its own, as
+//! a page would cover it in this one.
 
+use knui_core::PaneId;
 use knui_wire::{MenuLine, QuestionId, Shortcut};
 use rune::popup::{
     PopupActionSender, PopupAnchorRect, PopupDismissReason, PopupGrabPolicy, PopupHost, PopupId,
     PopupInputKind, PopupNotification, PopupOutcome, PopupPlacement, PopupSpec,
 };
 use rune::{
-    Color, Cx, El, Icon, Key, KeyEvent, Spring, Tx, Waker, WindowHandle, col, el, icon, row, text,
+    Color, Cx, El, Icon, Key, KeyEvent, PointerPress, Spring, Tx, Waker, WindowHandle, col, el,
+    icon, row, text,
 };
 
 use crate::icons;
@@ -39,6 +41,20 @@ pub(crate) enum Pick {
     Changes,
     Pulls,
     Issues,
+}
+
+/// What can be done with a space.
+#[derive(Clone, Copy)]
+pub(crate) enum Deed {
+    Close,
+}
+
+impl Deed {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Close => "Close space",
+        }
+    }
 }
 
 impl Menu {
@@ -126,12 +142,15 @@ pub(crate) enum Offer {
     New(Menu, Vec<Pick>),
     /// What a page waits for, with Chromium's number for each row that can be chosen.
     OfPage(QuestionId, Vec<Option<i32>>),
+    /// For the space of a pane.
+    OfSpace(PaneId, Vec<Deed>),
 }
 
 pub(crate) enum Choice {
     New(Pick),
     /// None if the menu closed without one.
     OfPage(QuestionId, Option<i32>),
+    OfSpace(PaneId, Deed),
 }
 
 impl Offer {
@@ -143,6 +162,7 @@ impl Offer {
                 let chosen = row.and_then(|row| *ids.get(row)?);
                 Some(Choice::OfPage(*question, chosen))
             }
+            Self::OfSpace(pane, deeds) => Some(Choice::OfSpace(*pane, *deeds.get(row?)?)),
         }
     }
 }
@@ -186,6 +206,19 @@ impl Menus {
         };
         let (ids, rows) = menu.lines.into_iter().map(Row::of_page).unzip();
         self.open(Offer::OfPage(menu.id, ids), rows, place, scale)
+    }
+
+    /// Opens the menu of a space at the pointer.
+    pub(crate) fn open_space(
+        &mut self,
+        pane: PaneId,
+        deeds: Vec<Deed>,
+        at: PointerPress,
+        scale: f32,
+    ) {
+        let place = |size| PopupPlacement::at_point(at.x, at.y, size);
+        let rows = deeds.iter().map(|deed| Row::of_deed(*deed)).collect();
+        self.open(Offer::OfSpace(pane, deeds), rows, place, scale);
     }
 
     /// `scale` is that of the window.
@@ -236,7 +269,7 @@ impl Menus {
     pub(crate) fn question(&self) -> Option<QuestionId> {
         match self.open.as_ref()?.menu {
             Offer::OfPage(question, _) => Some(question),
-            Offer::New(..) => None,
+            Offer::New(..) | Offer::OfSpace(..) => None,
         }
     }
 
@@ -283,6 +316,15 @@ impl Row {
             icon: Some(pick.icon()),
             name: pick.name().to_owned(),
             keys: pick.keys(),
+            usable: true,
+        }
+    }
+
+    fn of_deed(deed: Deed) -> Self {
+        Self::Choice {
+            icon: None,
+            name: deed.name().to_owned(),
+            keys: None,
             usable: true,
         }
     }

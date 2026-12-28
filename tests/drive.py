@@ -1475,6 +1475,40 @@ def notices(pointer):
     gone("kill -9")
 
 
+def worktrees(pointer):
+    """What a right click on a space offers."""
+    first, second = new_folder("first"), new_folder("second")
+    app = start("app", str(APP), str(first), str(second))
+    wait_for("shells", lambda: len(programs()) == 2)
+    # GNOME makes the virtual mouse at the first move, and loses a press that follows too soon.
+    pointer.move(1900, 1000)
+    pointer.key(ESCAPE)
+    time.sleep(1.5)
+    names = lambda: [space["name"] for space in layout()["spaces"]]
+    left, top, _, _ = window()
+
+    def deed(space, name, *offered):
+        """Picks what a right click on a space offers."""
+        x, y = left + 60, top + TOP + 32 + 4 + 33 * space + 16
+        click_at(pointer, x, y, 0x111)
+        time.sleep(0.5)
+        screenshot(f"menu-{len(offered)}")
+        click_at(pointer, x + 60, y + 5 + 28 * offered.index(name) + 14)
+
+    deed(1, "Close space", "Close space")
+    wait_for("closed space", lambda: len(programs()) == 1, 5)
+    check(f"the menu of a space closes it: {names()}", names() == ["first"])
+    pointer.type("sleep 100")
+    pointer.key(ENTER)
+    time.sleep(1)
+    deed(0, "Close space", "Close space")
+    time.sleep(0.5)
+    screenshot("asks")
+    check(f"but asks first if a program runs: {names()}", names() == ["first"] and len(programs()) == 1)
+    app.kill()
+    gone("kill -9")
+
+
 def spaces(pointer):
     """Spaces, tabs and splits: they and their programs outlive the app, and agents show what they do."""
     say = "while read state; do printf '\\033]7501;state=%s\\007' $state; done"
@@ -2006,6 +2040,8 @@ def main():
         return panel(pointer, site.log)
     if SCENARIO == "spaces":
         return spaces(pointer)
+    if SCENARIO == "worktrees":
+        return worktrees(pointer)
     if SCENARIO == "notices":
         return notices(pointer)
     if SCENARIO == "agent":

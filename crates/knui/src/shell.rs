@@ -12,13 +12,14 @@ use knui_core::{
 };
 use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
 use rune::{
-    El, FileDialogError, FileDialogOptions, FileDialogResult, TextEdit, Tx, WakeKey, Waker, icon,
+    El, FileDialogError, FileDialogOptions, FileDialogResult, PointerPress, TextEdit, Tx, WakeKey,
+    Waker, icon,
 };
 
 use crate::icons;
 use crate::keyboard::Keyboard;
 use crate::look::LOOK;
-use crate::menu::{Choice, Menu, Menus, Offer, Pick as New};
+use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
@@ -622,6 +623,20 @@ impl State {
         }
     }
 
+    /// Offers what can be done with the space of a pane.
+    pub(crate) fn offer_deeds(&mut self, pane: PaneId, at: PointerPress, tx: &mut Tx) {
+        self.close_menu();
+        self.menus
+            .open_space(pane, vec![Deed::Close], at, tx.scale());
+    }
+
+    /// Does what the user picked from the menu of a space.
+    fn act(&mut self, pane: PaneId, deed: Deed, tx: &mut Tx) {
+        match deed {
+            Deed::Close => self.close_space(pane, &[], tx),
+        }
+    }
+
     /// Closes the menu that is open or waits, and tells its page. Returns what was open.
     fn close_menu(&mut self) -> Option<Offer> {
         if let Some(waits) = self.next_menu.take() {
@@ -976,6 +991,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     match s.menus.update(tx) {
         Some(Choice::New(new)) => s.pick(new, tx),
         Some(Choice::OfPage(question, chosen)) => s.web.answer_menu(question, chosen),
+        Some(Choice::OfSpace(pane, deed)) => s.act(pane, deed, tx),
         None => {}
     }
     let mut changes = mem::take(&mut s.changes);
