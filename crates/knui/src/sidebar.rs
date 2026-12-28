@@ -103,6 +103,7 @@ impl Group {
 /// A terminal whose program says what it is doing.
 pub(crate) struct Agent<'a> {
     pub(crate) pane: PaneId,
+    /// The name that the user gave its tab, or else its own.
     pub(crate) title: &'a str,
     pub(crate) space: &'a str,
     pub(crate) activity: Activity,
@@ -111,14 +112,16 @@ pub(crate) struct Agent<'a> {
 
 pub(crate) fn agents<'a>(s: &'a State, layout: &'a Layout) -> impl Iterator<Item = Agent<'a>> {
     let panes = layout.spaces().iter().flat_map(|space| {
-        let panes = space.tabs().iter().flat_map(|tab| tab.root().panes());
-        panes.map(move |pane| (space, pane.id))
+        space.tabs().iter().flat_map(move |tab| {
+            let panes = tab.root().panes();
+            panes.map(move |pane| (space, tab, pane.id))
+        })
     });
-    panes.filter_map(|(space, pane)| {
+    panes.filter_map(|(space, tab, pane)| {
         let terminal = s.terminal(pane)?;
         Some(Agent {
             pane,
-            title: s.pane_title(pane),
+            title: tab.name().unwrap_or_else(|| s.pane_title(pane)),
             space: &space.name,
             activity: terminal.activity()?,
             since: terminal.since,
