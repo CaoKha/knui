@@ -2,11 +2,12 @@
 
 use knui_core::{Direction, Node, Pane, PaneId, Space, State as Life, Tab};
 use knui_wire::Shortcut;
-use rune::{Cursor, Cx, El, Icon, Tx, col, el, icon, row, text};
+use rune::{Cursor, Cx, El, Icon, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::icons;
 use crate::look::{HEADING, LOOK, NAME, PLAIN, SAID};
 use crate::menu::{self, Menu};
+use crate::page::field;
 use crate::panel::{self, panel};
 use crate::shell::{self, Part, State};
 use crate::sidebar::{self, mark, most_urgent, sidebar};
@@ -171,17 +172,44 @@ fn tabs(s: &State, space: &Space) -> impl Iterator<Item = El> {
 fn tab(s: &State, tab: &Tab, shown: bool) -> El {
     let focused = tab.focused();
     let activity = tab.root().panes().filter_map(|pane| s.activity(pane.id));
+    let mut panes = tab.root().panes();
+    let typed = panes.find_map(|pane| Some((pane.id, s.typed(pane.id)?)));
+    let name = tab.name().unwrap_or_default().to_owned();
+    let without = s.pane_title(focused);
+    let title = match typed {
+        Some((_, edit)) => Some(&*edit.text).filter(|text| !text.trim().is_empty()),
+        None => tab.name(),
+    };
     let label = Label {
         key: tab_key(tab),
         sign: s.pane_icon(focused, 12.0),
-        title: s.pane_title(focused),
+        title: title.unwrap_or(without),
+        typed: typed.map(|(pane, edit)| name_field(pane, edit, without)),
         after: most_urgent(activity).map(mark),
     };
-    label.tab(
+    let label = label.tab(
         shown,
         move |s, tx| s.go(focused, tx),
         move |s, tx| s.change(tx, |layout| layout.close_tab(focused)),
-    )
+    );
+    label.on_double_press(move |s: &mut State, tx: &mut Tx| s.rename_tab(&name, focused, tx))
+}
+
+/// Takes a name for a tab, which is called `without` if it has none.
+fn name_field(pane: PaneId, typed: &TextEdit, without: &str) -> El {
+    field(typed)
+        .key(Part::Typed.key(pane))
+        .label("Name of the tab")
+        .placeholder(without.to_owned(), LOOK.dim)
+        .on_edit_opt(|s: &mut State| s.typed_edit())
+        .on_submit(move |s: &mut State, tx: &mut Tx| s.name_tab(pane, tx))
+        .on_escape(State::leave_typed)
+        .on_focus_change(move |s: &mut State, focused, tx| {
+            // It is told so too when it moves, as the first pane of the tab closed.
+            if !focused && tx.focused() != Some(&Part::Typed.key(pane)) {
+                s.name_tab(pane, tx);
+            }
+        })
 }
 
 pub(crate) fn tab_key(tab: &Tab) -> String {
@@ -194,6 +222,8 @@ pub(crate) struct Label<'a> {
     pub(crate) key: String,
     pub(crate) sign: El,
     pub(crate) title: &'a str,
+    /// The field over the title while the user types it.
+    pub(crate) typed: Option<El>,
     pub(crate) after: Option<El>,
 }
 
@@ -237,6 +267,16 @@ impl Label<'_> {
             .truncate()
             .grow(1.0)
             .min_w(0.0);
+        let title = match self.typed {
+            // The title below it makes the tab as wide as it will be, so that no tab moves under the pointer.
+            Some(field) => row()
+                .grow(1.0)
+                .min_w(0.0)
+                .pr(2.0)
+                .child(title.opacity(0.0))
+                .child(field.absolute(0.0, 0.0).w_full()),
+            None => title,
+        };
         let tab = row()
             .key(self.key)
             .hover_group()

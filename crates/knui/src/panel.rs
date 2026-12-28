@@ -291,6 +291,7 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
             key: tab_key(id),
             sign: icon(sign, 12.0).color(LOOK.muted),
             title,
+            typed: None,
             after: count.map(tab_count),
         }
     };
@@ -299,6 +300,7 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
             key: tab_key(id),
             sign: s.pane_icon(page.id, 12.0),
             title: s.pane_title(page.id),
+            typed: None,
             after: None,
         },
         View::Changes => {
@@ -307,6 +309,7 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
                 key: tab_key(id),
                 sign: icon(&icons::CHANGES, 12.0).color(LOOK.muted),
                 title: "Changes",
+                typed: None,
                 after: count.map(tab_count),
             }
         }

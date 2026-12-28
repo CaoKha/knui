@@ -862,6 +862,54 @@ def tabs(pointer):
     click_at(pointer, shown + 60, top + TOP // 2, 0x112)
     wait_for("closed tab", lambda: len(programs()) == 2, 5)
     check("a middle click closes a tab with its program", count() == [1, 1])
+
+    def rename(name, end=lambda: pointer.key(ENTER)):
+        """Types a name for the shown tab, and says what it is called after the end."""
+        pointer.move(shown + 60, top + TOP // 2)
+        time.sleep(0.3)
+        pointer.click(0x110)
+        time.sleep(0.1)
+        pointer.click(0x110)
+        time.sleep(0.5)
+        if name:
+            pointer.type(name)
+        else:
+            pointer.key(0xFF08)
+        time.sleep(0.3)
+        screenshot(f"renaming-{name[:3]}")
+        end()
+        pointer.type("echo >> after-renaming")
+        pointer.key(ENTER)
+        time.sleep(1)
+        return layout()["spaces"][1]["tabs"][0].get("name")
+
+    def end_with_page():
+        pointer.key(CTRL, SHIFT, ord("b"))
+        time.sleep(1)
+        pointer.key(CTRL, SHIFT, ord("w"))
+        # Else the page that was there before has the keyboard.
+        click_at(pointer, left + 700, top + 400)
+
+    def end_after_neighbour():
+        wait_for("the end of the first pane", lambda: len(programs()) == 2, 10)
+        time.sleep(1)
+        pointer.type(" two")
+        pointer.key(ENTER)
+
+    named = [rename("fix login"), rename("not this", lambda: pointer.key(ESCAPE)),
+             rename("by a press", lambda: click_at(pointer, left + 700, top + 400)), rename("by a page", end_with_page)]
+    screenshot("renamed")
+    check(f"a double click on a tab renames it: {named}", named == ["fix login", "fix login", "by a press", "by a page"])
+    pointer.type("sleep 6; exit")
+    pointer.key(ENTER)
+    pointer.key(CTRL, SHIFT, ord("d"))
+    wait_for("a pane beside it", lambda: len(programs()) == 3, 5)
+    named = rename("one of", end_after_neighbour)
+    check(f"typing goes on when the first pane of the tab closes: {named}", named == "one of two")
+    named = rename("")
+    check(f"without a name it is called what is in it: {named}", named is None)
+    lines = len((pathlib.Path(second) / "after-renaming").read_text())
+    check(f"the terminal has the keyboard again each time: {lines}", lines == 6)
     time.sleep(1)
     screenshot("page")
     click_at(pointer, left + panel_side() + GAP + 14, top + TOP // 2)

@@ -53,7 +53,7 @@ pub(crate) struct State {
     typed: Option<Typed>,
 }
 
-/// The address that the user types for a page.
+/// What the user types: the address of a page, or a name for the tab of a terminal.
 struct Typed {
     pane: PaneId,
     edit: TextEdit,
@@ -86,8 +86,8 @@ impl Way {
 pub(crate) enum Part {
     /// The terminal or the page.
     Content,
-    /// The field for the page's address.
-    Address,
+    /// The field for the page's address, or for the name of the terminal's tab.
+    Typed,
     /// What takes the answer to a question of the page.
     Answer(QuestionId),
 }
@@ -97,7 +97,7 @@ impl Part {
     pub(crate) fn key(self, pane: PaneId) -> String {
         match self {
             Self::Content => format!("pane-{}", pane.0),
-            Self::Address => format!("typed-{}", pane.0),
+            Self::Typed => format!("typed-{}", pane.0),
             Self::Answer(id) => format!("answer-{}-{}", pane.0, id.0),
         }
     }
@@ -386,18 +386,24 @@ impl State {
     fn open_page(&mut self, tx: &mut Tx) {
         let mut new = None;
         self.change(tx, |layout| new = layout.open_page(NEW_PAGE.to_owned()));
-        self.typed = new.map(|pane| Typed {
-            pane,
-            edit: TextEdit::default(),
-        });
+        if let Some(pane) = new {
+            self.type_for(pane, TextEdit::default(), tx);
+        }
     }
 
-    pub(crate) fn typed_address(&self, pane: PaneId) -> Option<&TextEdit> {
+    /// Lets the user type something for a pane. A name that was typed until now counts.
+    fn type_for(&mut self, pane: PaneId, edit: TextEdit, tx: &mut Tx) {
+        if let Some(old) = self.typed.replace(Typed { pane, edit }) {
+            self.change(tx, |layout| layout.name_tab(old.pane, &old.edit.text));
+        }
+    }
+
+    pub(crate) fn typed(&self, pane: PaneId) -> Option<&TextEdit> {
         let typed = self.typed.as_ref().filter(|typed| typed.pane == pane);
         typed.map(|typed| &typed.edit)
     }
 
-    pub(crate) fn address_edit(&mut self) -> Option<&mut TextEdit> {
+    pub(crate) fn typed_edit(&mut self) -> Option<&mut TextEdit> {
         self.typed.as_mut().map(|typed| &mut typed.edit)
     }
 
@@ -411,7 +417,7 @@ impl State {
         }
         let url = if page.url == NEW_PAGE { "" } else { &page.url };
         let edit = selected(url);
-        self.typed = Some(Typed { pane, edit });
+        self.type_for(pane, edit, tx);
         self.go(pane, tx);
     }
 
@@ -425,7 +431,7 @@ impl State {
         }
     }
 
-    pub(crate) fn leave_address(&mut self, tx: &mut Tx) {
+    pub(crate) fn leave_typed(&mut self, tx: &mut Tx) {
         if let Some(typed) = self.typed.take() {
             self.go(typed.pane, tx);
         }
@@ -434,6 +440,20 @@ impl State {
     /// The keyboard went elsewhere.
     pub(crate) fn forget_address(&mut self, pane: PaneId, tx: &mut Tx) {
         self.typed.take_if(|typed| typed.pane == pane);
+        self.left(tx);
+    }
+
+    /// Lets the user type a name for the tab of a terminal.
+    pub(crate) fn rename_tab(&mut self, tab: &str, pane: PaneId, tx: &mut Tx) {
+        self.type_for(pane, selected(tab), tx);
+        self.go(pane, tx);
+    }
+
+    /// Gives a tab the typed name, also when the keyboard went elsewhere.
+    pub(crate) fn name_tab(&mut self, pane: PaneId, tx: &mut Tx) {
+        if let Some(typed) = self.typed.take_if(|typed| typed.pane == pane) {
+            self.change(tx, |layout| layout.name_tab(pane, &typed.edit.text));
+        }
         self.left(tx);
     }
 
@@ -534,7 +554,9 @@ impl State {
                     tx.blur();
                 }
                 if !self.web.has_engine() {
-                    self.typed = None;
+                    let web = &self.web;
+                    self.typed
+                        .take_if(|typed| web.page(page(typed.pane)).is_some());
                 }
             }
             Change::Moved(page) => {
@@ -660,7 +682,7 @@ impl State {
         let pane = self.chosen()?;
         let question = self.web.page(page(pane)).and_then(Page::question);
         let part = match question.filter(|asked| asked.is_dialog()) {
-            _ if self.typed_address(pane).is_some() => Part::Address,
+            _ if self.typed(pane).is_some() => Part::Typed,
             Some(asked) => Part::Answer(asked.id),
             None => Part::Content,
         };

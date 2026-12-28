@@ -50,6 +50,9 @@ pub enum Node<P = Pane> {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
+    /// What the user calls it, never empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     root: Node,
     focused: PaneId,
 }
@@ -123,6 +126,8 @@ struct SavedSpace {
 
 #[derive(Deserialize)]
 struct SavedTab {
+    #[serde(default)]
+    name: Option<String>,
     root: Node<SavedPane>,
     focused: PaneId,
 }
@@ -224,7 +229,12 @@ impl SavedSpace {
         }
         let (count, was_shown) = (saved.len(), shown);
         let mut tabs = Vec::new();
-        for (at, SavedTab { root, focused }) in saved.into_iter().enumerate() {
+        for (at, tab) in saved.into_iter().enumerate() {
+            let SavedTab {
+                name,
+                root,
+                focused,
+            } = tab;
             let (first_page, mut left_focus) = (panel.views.len(), None);
             let root = root.filter_map(&mut |pane| match pane {
                 SavedPane::Terminal(pane) => Some(pane),
@@ -244,7 +254,11 @@ impl SavedSpace {
             }
             match root {
                 Some(root) if left_focus.is_some() => tabs.push(Tab::with(root)),
-                Some(root) => tabs.push(Tab { root, focused }),
+                Some(root) => tabs.push(Tab {
+                    name,
+                    root,
+                    focused,
+                }),
                 // As if it was closed after the tabs behind it.
                 None => shown = shown_after_removal(shown, tabs.len(), count - at - 1 + tabs.len()),
             }
@@ -378,7 +392,15 @@ impl Tab {
                 Node::Split { first: inner, .. } => first = inner,
             }
         };
-        Self { root, focused }
+        Self {
+            name: None,
+            root,
+            focused,
+        }
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     pub fn root(&self) -> &Node {
@@ -578,8 +600,14 @@ impl Layout {
         let pane = self.new_pane(command);
         let id = pane.id;
         let tabs = &mut self.spaces[space].tabs;
-        let (root, _) = tabs.remove(tab).root.split(beside, direction, pane);
-        tabs.insert(tab, Tab { root, focused: id });
+        let Tab { name, root, .. } = tabs.remove(tab);
+        let (root, _) = root.split(beside, direction, pane);
+        let split = Tab {
+            name,
+            root,
+            focused: id,
+        };
+        tabs.insert(tab, split);
         self.focus(id);
         Some(id)
     }
@@ -672,6 +700,14 @@ impl Layout {
         }
     }
 
+    /// Names the tab that a terminal is in. Without a name it is called what is in it.
+    pub fn name_tab(&mut self, id: PaneId, name: &str) {
+        if let Some((space, tab)) = self.find_terminal(id) {
+            let name = name.trim();
+            self.spaces[space].tabs[tab].name = (!name.is_empty()).then(|| name.to_owned());
+        }
+    }
+
     pub fn set_url(&mut self, id: PaneId, url: String) {
         let views = self
             .spaces
@@ -697,12 +733,17 @@ impl Layout {
             Part::View(view) => return space.panel.remove(view),
         };
         self.closing.push(id);
-        let Tab { root, focused } = space.tabs.remove(at);
+        let Tab {
+            name,
+            root,
+            focused,
+        } = space.tabs.remove(at);
         // The pane that was before it gets the keyboard, or else the first one.
         let before = root.panes().take_while(|pane| pane.id != id).last();
         let before = before.map(|pane| pane.id);
         if let Some(root) = root.filter_map(&mut |pane| (pane.id != id).then_some(pane)) {
             let mut tab = Tab::with(root);
+            tab.name = name;
             tab.focused = if focused == id {
                 before.unwrap_or(tab.focused)
             } else {
@@ -849,6 +890,22 @@ mod tests {
         assert_eq!(reopened(&layout), layout);
         layout.close_tab(shown);
         assert!(layout.spaces().is_empty(), "a space goes with its last tab");
+    }
+
+    #[test]
+    fn a_tab_keeps_its_name_until_it_gets_none() {
+        let mut layout = Layout::default();
+        let first = layout.open_space("a".into(), "/".into(), shell());
+        layout.name_tab(first, " tests ");
+        let beside = layout.split(first, Direction::Right, shell()).unwrap();
+        layout.close(first);
+        let page = layout.open_page("a:".into()).unwrap();
+        layout.name_tab(page, "not a tab of terminals");
+        let mut layout = reopened(&layout);
+        let name = |layout: &Layout| layout.spaces()[0].tabs()[0].name().map(str::to_owned);
+        assert_eq!(name(&layout).as_deref(), Some("tests"));
+        layout.name_tab(beside, " ");
+        assert_eq!(name(&layout), None);
     }
 
     #[test]

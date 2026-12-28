@@ -98,7 +98,7 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
             State::forward,
         ))
         .child(load)
-        .child(match s.typed_address(pane) {
+        .child(match s.typed(pane) {
             Some(typed) => address_field(pane, typed),
             None => address_text(pane, &page.url),
         })
@@ -137,15 +137,15 @@ fn address_text(pane: PaneId, url: &str) -> El {
 
 fn address_field(pane: PaneId, typed: &TextEdit) -> El {
     field(typed)
-        .key(Part::Address.key(pane))
+        .key(Part::Typed.key(pane))
         .label("Address")
         .grow(1.0)
         .min_w(0.0)
         .mx(8.0)
         .placeholder("Search or type an address", LOOK.dim)
-        .on_edit_opt(|s: &mut State| s.address_edit())
+        .on_edit_opt(|s: &mut State| s.typed_edit())
         .on_submit(State::visit)
-        .on_escape(State::leave_address)
+        .on_escape(State::leave_typed)
         .on_focus_change(move |s: &mut State, focused, tx| {
             if !focused {
                 s.forget_address(pane, tx);
@@ -153,7 +153,7 @@ fn address_field(pane: PaneId, typed: &TextEdit) -> El {
         })
 }
 
-fn field(edit: &TextEdit) -> El {
+pub(crate) fn field(edit: &TextEdit) -> El {
     let look = &*LOOK;
     text_input(edit, SMALL)
         .single_line()
