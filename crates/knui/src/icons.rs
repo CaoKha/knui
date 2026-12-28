@@ -2,7 +2,7 @@
 
 use rune::{Color, Icon};
 
-use crate::look::LOOK;
+use crate::look::Look;
 
 macro_rules! icons {
     ($($name:ident $file:literal)*) => {
@@ -54,10 +54,10 @@ icons! {
 }
 
 /// The icon of a program, by its name, in its own colour if it has one.
-pub(crate) fn of_program(name: &str) -> (&'static Icon, Option<Color>) {
+pub(crate) fn of_program(look: &Look, name: &str) -> (&'static Icon, Option<Color>) {
     let icon = match name {
-        "claude" | "claude-code" => return (&CLAUDE, Some(LOOK.claude)),
-        "codex" => return (&CODEX, Some(LOOK.accent)),
+        "claude" | "claude-code" => return (&CLAUDE, Some(look.claude)),
+        "codex" => return (&CODEX, Some(look.accent)),
         "opencode" => &OPENCODE,
         "pi" => &PI,
         "gemini" => &GEMINI,

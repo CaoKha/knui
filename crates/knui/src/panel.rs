@@ -13,7 +13,7 @@ use crate::github::{
     self, Answer, Checks, GitHub, Issue, Lists, Problem, Pull, PullState, Question,
 };
 use crate::icons;
-use crate::look::{HEADING, LOOK, PLAIN, SAID, SMALL};
+use crate::look::{HEADING, Look, PLAIN, SAID, SMALL};
 use crate::menu::{self, Menu, Pick as Choice};
 use crate::shell::{self, State};
 use crate::view::{self, GAP, LINE, Label, TOP, button, card, strip};
@@ -233,15 +233,17 @@ pub(crate) fn panel(s: &State, cx: &Cx<State>, saved: &Saved, room: f32) -> [El;
         });
     let body = match saved.shown() {
         Some(View::Page(saved)) => page(s, saved),
-        Some(View::Pulls) => list(&s.panel, "panel-pulls", pulls),
-        Some(View::Issues) => list(&s.panel, "panel-issues", |lists, _| issues(lists)),
-        Some(View::Changes) => self::changes(&s.panel),
-        None => offers(),
+        Some(View::Pulls) => list(s.look, &s.panel, "panel-pulls", pulls),
+        Some(View::Issues) => list(s.look, &s.panel, "panel-issues", |look, lists, _| {
+            issues(look, lists)
+        }),
+        Some(View::Changes) => self::changes(s.look, &s.panel),
+        None => offers(s.look),
     };
     let panel = col()
         .w(width)
         .h_full()
-        .border_sides([0.0, 0.0, 0.0, LINE], LOOK.border)
+        .border_sides([0.0, 0.0, 0.0, LINE], s.look.border)
         .child(head(s, saved, cx.chrome_insets().trailing))
         .child(body.w_full().grow(1.0).min_h(0.0));
     [gap, panel]
@@ -255,6 +257,7 @@ fn head(s: &State, saved: &Saved, buttons: f32) -> El {
     let is_list = matches!(shown, Some(ViewId::Pulls | ViewId::Issues));
     let again = is_list.then(|| {
         let again = button(
+            s.look,
             &icons::RELOAD,
             "Read the lists again",
             |s: &mut State, tx| {
@@ -277,10 +280,10 @@ fn head(s: &State, saved: &Saved, buttons: f32) -> El {
         .center_y()
         .window_drag()
         .child(strip("views", tabs))
-        .child(menu::plus(Menu::Panel, "New page or list"))
+        .child(menu::plus(s.look, Menu::Panel, "New page or list"))
         .child(el().grow(1.0))
         .children(again)
-        .child(toggle())
+        .child(toggle(s.look))
 }
 
 fn tab(s: &State, view: &View, shown: bool) -> El {
@@ -289,10 +292,10 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
         let count = s.panel.lists().map(count);
         Label {
             key: tab_key(id),
-            sign: icon(sign, 12.0).color(LOOK.muted),
+            sign: icon(sign, 12.0).color(s.look.muted),
             title,
             typed: None,
-            after: count.map(tab_count),
+            after: count.map(|count| tab_count(s.look, count)),
         }
     };
     let label = match view {
@@ -307,16 +310,17 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
             let count = s.panel.root().and_then(|root| s.panel.changes.count(root));
             Label {
                 key: tab_key(id),
-                sign: icon(&icons::CHANGES, 12.0).color(LOOK.muted),
+                sign: icon(&icons::CHANGES, 12.0).color(s.look.muted),
                 title: "Changes",
                 typed: None,
-                after: count.map(tab_count),
+                after: count.map(|count| tab_count(s.look, count)),
             }
         }
         View::Pulls => list(&icons::PULL, "Pulls", |lists| lists.all_pulls),
         View::Issues => list(&icons::ISSUE, "Issues", |lists| lists.all_issues),
     };
     label.tab(
+        s.look,
         shown,
         move |s, tx| match id {
             ViewId::Page(page) => s.go(page, tx),
@@ -328,8 +332,8 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
     )
 }
 
-fn tab_count(count: usize) -> El {
-    text(count.to_string()).font(SMALL).color(LOOK.dim)
+fn tab_count(look: &Look, count: usize) -> El {
+    text(count.to_string()).font(SMALL).color(look.dim)
 }
 
 pub(crate) fn tab_key(id: ViewId) -> String {
@@ -345,27 +349,27 @@ fn page(s: &State, saved: &Page) -> El {
     // None until the engine is told of it, a moment later.
     let page = s.web.page(shell::page(saved.id));
     let shown = page.map(|page| [page::head(s, saved.id, page), content(s, saved.id, page)]);
-    let card = card().w_full().children(shown.into_iter().flatten());
+    let card = card(s.look).w_full().children(shown.into_iter().flatten());
     col().px(GAP).pb(GAP).child(card)
 }
 
 fn content(s: &State, id: PaneId, page: &web::Page) -> El {
     if !s.web.has_engine() {
         return view::waiting(
+            s.look,
             id,
             "The web engine stopped. If it never started, its sandbox isn't set up: see the README.",
             "Start again",
         );
     }
     if page.crashed {
-        return view::waiting(id, "This page crashed.", "Reload");
+        return view::waiting(s.look, id, "This page crashed.", "Reload");
     }
     view::focusable(el().w_full().grow(1.0), id).native_view(&page.view)
 }
 
 /// What an empty panel can show.
-fn offers() -> El {
-    let look = &*LOOK;
+fn offers(look: &Look) -> El {
     let offer = |choice: Choice| {
         row()
             .key(choice.name())
@@ -376,7 +380,7 @@ fn offers() -> El {
             .center_y()
             .radius(6.0)
             .hover_fill(look.hovered())
-            .child(menu::sign(choice.icon(), 16.0))
+            .child(menu::sign(look, choice.icon(look), 16.0))
             .child(text(choice.name()).font(PLAIN).color(look.text))
             .on_press(move |s: &mut State, tx: &mut Tx| s.pick(choice, tx))
     };
@@ -389,17 +393,22 @@ fn offers() -> El {
 }
 
 /// What changed, or why that isn't known.
-fn changes(panel: &Panel) -> El {
+fn changes(look: &Look, panel: &Panel) -> El {
     let why = match (&panel.place, panel.root()) {
-        (_, Some(root)) => return changes::list(&panel.changes, root),
+        (_, Some(root)) => return changes::list(look, &panel.changes, root),
         (None, None) => "Open a folder to see what changed in it.",
         (Some(_), None) => NO_REPOSITORY,
     };
-    col().px(8.0).child(note(why.to_owned()))
+    col().px(8.0).child(note(look, why.to_owned()))
 }
 
 /// The lines of a list, or why there are none.
-fn list(panel: &Panel, key: &'static str, lines: fn(&Lists, Option<&str>) -> Vec<El>) -> El {
+fn list(
+    look: &Look,
+    panel: &Panel,
+    key: &'static str,
+    lines: fn(&Look, &Lists, Option<&str>) -> Vec<El>,
+) -> El {
     let read = panel.root().and_then(|root| panel.of(root));
     let lists = panel.lists();
     let branch = read.and_then(|read| read.question.branch.as_deref());
@@ -414,13 +423,18 @@ fn list(panel: &Panel, key: &'static str, lines: fn(&Lists, Option<&str>) -> Vec
         .px(8.0)
         .pb(8.0)
         .scroll(ScrollSpec::default())
-        .children(problem.map(|problem| note(problem.to_string()).color(LOOK.blocked)))
-        .children(waits.map(|said| note(said.to_owned())))
-        .children(lists.into_iter().flat_map(|lists| lines(lists, branch)))
+        .children(problem.map(|problem| note(look, problem.to_string()).color(look.blocked)))
+        .children(waits.map(|said| note(look, said.to_owned())))
+        .children(
+            lists
+                .into_iter()
+                .flat_map(|lists| lines(look, lists, branch)),
+        )
 }
 
-pub(crate) fn toggle() -> El {
+pub(crate) fn toggle(look: &Look) -> El {
     button(
+        look,
         &icons::PANEL_RIGHT,
         "Show or hide the panel",
         |s: &mut State, tx| s.toggle_panel(tx),
@@ -428,45 +442,47 @@ pub(crate) fn toggle() -> El {
 }
 
 /// `branch` is the one that the lists are for.
-fn pulls(lists: &Lists, branch: Option<&str>) -> Vec<El> {
+fn pulls(look: &Look, lists: &Lists, branch: Option<&str>) -> Vec<El> {
     let mut lines = Vec::new();
     if let (Some(here), Some(branch)) = (&lists.here, branch) {
-        lines.push(heading(format!("From {branch}"), None));
+        lines.push(heading(look, format!("From {branch}"), None));
         if here.is_empty() {
-            lines.push(note("No pull request yet.".to_owned()));
+            lines.push(note(look, "No pull request yet.".to_owned()));
         }
-        lines.extend(here.iter().map(pull_line));
+        lines.extend(here.iter().map(|pull| pull_line(look, pull)));
     }
     lines.push(heading(
+        look,
         format!("Open in {}", lists.repository),
         Some(lists.all_pulls),
     ));
     if lists.pulls.is_empty() {
-        lines.push(note("No other pull request is open.".to_owned()));
+        lines.push(note(look, "No other pull request is open.".to_owned()));
     }
-    lines.extend(lists.pulls.iter().map(pull_line));
+    lines.extend(lists.pulls.iter().map(|pull| pull_line(look, pull)));
     lines
 }
 
-fn issues(lists: &Lists) -> Vec<El> {
-    let mut lines = vec![heading("Yours".to_owned(), Some(lists.all_mine))];
+fn issues(look: &Look, lists: &Lists) -> Vec<El> {
+    let mut lines = vec![heading(look, "Yours".to_owned(), Some(lists.all_mine))];
     if lists.mine.is_empty() {
-        lines.push(note("No open issue is yours.".to_owned()));
+        lines.push(note(look, "No open issue is yours.".to_owned()));
     }
-    lines.extend(lists.mine.iter().map(issue_line));
+    lines.extend(lists.mine.iter().map(|issue| issue_line(look, issue)));
     lines.push(heading(
+        look,
         format!("Open in {}", lists.repository),
         Some(lists.all_issues),
     ));
     if lists.issues.is_empty() {
-        lines.push(note("No other issue is open.".to_owned()));
+        lines.push(note(look, "No other issue is open.".to_owned()));
     }
-    lines.extend(lists.issues.iter().map(issue_line));
+    lines.extend(lists.issues.iter().map(|issue| issue_line(look, issue)));
     lines
 }
 
-pub(crate) fn heading(name: String, count: Option<usize>) -> El {
-    let said = |said: String| text(said).font(HEADING).color(LOOK.dim);
+pub(crate) fn heading(look: &Look, name: String, count: Option<usize>) -> El {
+    let said = |said: String| text(said).font(HEADING).color(look.dim);
     row()
         .w_full()
         .h(32.0)
@@ -477,18 +493,17 @@ pub(crate) fn heading(name: String, count: Option<usize>) -> El {
         .children(count.map(|count| said(count.to_string())))
 }
 
-pub(crate) fn note(said: String) -> El {
+pub(crate) fn note(look: &Look, said: String) -> El {
     text(said)
         .font(SMALL)
-        .color(LOOK.dim)
+        .color(look.dim)
         .wrap()
         .w_full()
         .px(8.0)
         .py(8.0)
 }
 
-fn pull_line(pull: &Pull) -> El {
-    let look = &*LOOK;
+fn pull_line(look: &Look, pull: &Pull) -> El {
     let (sign, colour) = match pull.state {
         PullState::Open => (&icons::PULL, look.done),
         PullState::Draft => (&icons::PULL_DRAFT, look.dim),
@@ -504,17 +519,27 @@ fn pull_line(pull: &Pull) -> El {
         icon(sign, 14.0).color(colour).label(said)
     });
     let way = format!("#{}  {} → {}", pull.number, pull.from, pull.to);
-    line(sign, colour, &pull.title, way, &pull.url, checks).key(pull.number.to_string())
+    line(look, sign, colour, &pull.title, way, &pull.url, checks).key(pull.number.to_string())
 }
 
-fn issue_line(issue: &Issue) -> El {
+fn issue_line(look: &Look, issue: &Issue) -> El {
     let author = issue.author.as_deref().unwrap_or("ghost");
     let by = format!("#{}  {author}", issue.number);
-    line(&icons::ISSUE, LOOK.done, &issue.title, by, &issue.url, None).key(issue.number.to_string())
+    line(
+        look,
+        &icons::ISSUE,
+        look.done,
+        &issue.title,
+        by,
+        &issue.url,
+        None,
+    )
+    .key(issue.number.to_string())
 }
 
 /// Opens its page.
 fn line(
+    look: &Look,
     sign: &'static Icon,
     colour: Color,
     title: &str,
@@ -522,7 +547,6 @@ fn line(
     url: &str,
     mark: Option<El>,
 ) -> El {
-    let look = &*LOOK;
     let url = url.to_owned();
     let title = text(title.to_owned()).font(SAID).color(look.text);
     let words = col()

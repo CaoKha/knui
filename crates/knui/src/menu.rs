@@ -13,7 +13,7 @@ use rune::{
 };
 
 use crate::icons;
-use crate::look::{LOOK, PLAIN, SMALL};
+use crate::look::{Look, PLAIN, SMALL};
 use crate::programs::{self, Agent};
 use crate::shell::{Place, State};
 use crate::view::{LINE, button};
@@ -106,10 +106,10 @@ impl Pick {
         }
     }
 
-    pub(crate) fn icon(self) -> (&'static Icon, Option<Color>) {
+    pub(crate) fn icon(self, look: &Look) -> (&'static Icon, Option<Color>) {
         match self {
             Self::Terminal => (&icons::TERMINAL, None),
-            Self::Agent(agent) => icons::of_program(agent.program),
+            Self::Agent(agent) => icons::of_program(look, agent.program),
             Self::Page => (&icons::GLOBE, None),
             Self::Changes => (&icons::CHANGES, None),
             Self::Pulls => (&icons::PULL, None),
@@ -128,7 +128,7 @@ impl Pick {
 }
 
 /// The + that opens a menu.
-pub(crate) fn plus(menu: Menu, label: &str) -> El {
+pub(crate) fn plus(look: &Look, menu: Menu, label: &str) -> El {
     let press = move |_: &mut State, tx: &mut Tx| {
         // Rune does not tell the scale to what reads the layout.
         let scale = tx.scale();
@@ -139,7 +139,7 @@ pub(crate) fn plus(menu: Menu, label: &str) -> El {
             tx.request_poll();
         });
     };
-    button(&icons::PLUS, label, press).key(menu.key())
+    button(look, &icons::PLUS, label, press).key(menu.key())
 }
 
 /// The menu that is open, if any.
@@ -200,7 +200,13 @@ impl Menus {
     }
 
     /// Opens a menu under its button.
-    pub(crate) fn open_under(&mut self, menu: Menu, [x, y, width, height]: [f32; 4], scale: f32) {
+    pub(crate) fn open_under(
+        &mut self,
+        look: &'static Look,
+        menu: Menu,
+        [x, y, width, height]: [f32; 4],
+        scale: f32,
+    ) {
         let left = match menu {
             // It is at the end of its bar, so the menu ends where it does.
             Menu::Tabs => x + width - WIDTH,
@@ -209,12 +215,12 @@ impl Menus {
         let button = PopupAnchorRect::new(left, y, WIDTH, height);
         let place = |size| PopupPlacement::below(button, size, EDGE);
         let picks = menu.picks();
-        let rows = picks.iter().map(|pick| Row::of_pick(*pick)).collect();
-        self.open(Offer::New(menu, picks), rows, place, scale);
+        let rows = picks.iter().map(|pick| Row::of_pick(look, *pick)).collect();
+        self.open(look, Offer::New(menu, picks), rows, place, scale);
     }
 
     /// Opens the menu of a page. Returns whether it is there.
-    pub(crate) fn open_page(&mut self, menu: PageMenu, scale: f32) -> bool {
+    pub(crate) fn open_page(&mut self, look: &'static Look, menu: PageMenu, scale: f32) -> bool {
         let (x, y) = (menu.at.0 as f32, menu.at.1 as f32);
         // A window that a page opened can be left of this one, where Rune takes no place. Else it has to
         // know the place, as the menu goes on the monitor that has it.
@@ -222,12 +228,13 @@ impl Menus {
             PopupPlacement::at_point(x.max(0.0), y.max(0.0), size).offset(x.min(0.0), y.min(0.0))
         };
         let (ids, rows) = menu.lines.into_iter().map(Row::of_page).unzip();
-        self.open(Offer::OfPage(menu.id, ids), rows, place, scale)
+        self.open(look, Offer::OfPage(menu.id, ids), rows, place, scale)
     }
 
     /// Opens a menu of deeds at the pointer.
     pub(crate) fn open_deeds(
         &mut self,
+        look: &'static Look,
         pane: PaneId,
         deeds: Vec<Option<Deed>>,
         at: PointerPress,
@@ -236,12 +243,13 @@ impl Menus {
         let place = |size| PopupPlacement::at_point(at.x, at.y, size);
         let row = |deed: &Option<Deed>| deed.map_or(Row::Separator, Row::of_deed);
         let rows = deeds.iter().map(row).collect();
-        self.open(Offer::OfPane(pane, deeds), rows, place, scale);
+        self.open(look, Offer::OfPane(pane, deeds), rows, place, scale);
     }
 
     /// `scale` is that of the window.
     fn open(
         &mut self,
+        look: &'static Look,
         menu: Offer,
         rows: Vec<Row>,
         place: impl FnOnce((f32, f32)) -> PopupPlacement,
@@ -258,6 +266,7 @@ impl Menus {
             .grab(PopupGrabPolicy::PreferGrab)
             .trigger_serial(press);
         let rows = |sender| Rows {
+            look,
             rows,
             lit: None,
             sender,
@@ -331,9 +340,9 @@ enum Row {
 }
 
 impl Row {
-    fn of_pick(pick: Pick) -> Self {
+    fn of_pick(look: &Look, pick: Pick) -> Self {
         Self::Choice {
-            icon: Some(pick.icon()),
+            icon: Some(pick.icon(look)),
             name: pick.name().to_owned(),
             keys: pick.keys(),
             usable: true,
@@ -382,6 +391,7 @@ impl Row {
 
 /// What a menu's window knows.
 struct Rows {
+    look: &'static Look,
     rows: Vec<Row>,
     /// The row under the pointer, or chosen with the keys.
     lit: Option<usize>,
@@ -429,7 +439,7 @@ impl Rows {
 }
 
 fn view(rows: &Rows, _: &mut Cx<Rows>) -> El {
-    let look = &*LOOK;
+    let look = rows.look;
     let lines = rows.rows.iter().enumerate();
     col()
         .key("menu")
@@ -443,11 +453,10 @@ fn view(rows: &Rows, _: &mut Cx<Rows>) -> El {
         .no_focus_ring()
         .autofocus()
         .on_key(Rows::key)
-        .children(lines.map(|(at, row)| line(at, row, rows.lit == Some(at))))
+        .children(lines.map(|(at, row)| line(look, at, row, rows.lit == Some(at))))
 }
 
-fn line(at: usize, shown: &Row, lit: bool) -> El {
-    let look = &*LOOK;
+fn line(look: &Look, at: usize, shown: &Row, lit: bool) -> El {
     let Row::Choice {
         icon,
         name,
@@ -469,7 +478,7 @@ fn line(at: usize, shown: &Row, lit: bool) -> El {
         .radius(4.0)
         // Time stands still in a menu's window, so a light that fades in would never show.
         .motion(Spring::NONE)
-        .children(icon.map(|icon| sign(icon, 16.0)))
+        .children(icon.map(|icon| sign(look, icon, 16.0)))
         .child(
             text(name.clone())
                 .font(PLAIN)
@@ -494,6 +503,6 @@ fn line(at: usize, shown: &Row, lit: bool) -> El {
     if lit { line.fill(look.on()) } else { line }
 }
 
-pub(crate) fn sign((sign, colour): (&'static Icon, Option<Color>), size: f32) -> El {
-    icon(sign, size).color(colour.unwrap_or(LOOK.muted))
+pub(crate) fn sign(look: &Look, (sign, colour): (&'static Icon, Option<Color>), size: f32) -> El {
+    icon(sign, size).color(colour.unwrap_or(look.muted))
 }

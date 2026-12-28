@@ -6,7 +6,7 @@ use knui_core::{Layout, PaneId, Space, State as Runs, repository};
 use rune::{El, TextEdit, Tx, col, row, text};
 
 use crate::git::Problem;
-use crate::look::{LOOK, SMALL};
+use crate::look::{Look, SMALL};
 use crate::menu::Deed;
 use crate::page::field;
 use crate::removal::{Removal, Removed};
@@ -382,11 +382,11 @@ fn panes(space: &Space) -> impl Iterator<Item = PaneId> {
     panes.map(|pane| pane.id)
 }
 
-pub(crate) fn under(under: &Under) -> El {
+pub(crate) fn under(look: &Look, under: &Under) -> El {
     let said = |said: &str| {
         text(said.to_owned())
             .font(SMALL)
-            .color(LOOK.text)
+            .color(look.text)
             .wrap_anywhere()
     };
     let area = col().key(under.key()).w_full().padding(8.0).gap(8.0);
@@ -395,26 +395,33 @@ pub(crate) fn under(under: &Under) -> El {
             let programs = programs.join(", ");
             area.child(said(&format!("Still running: {programs}")))
                 .child(answers([
-                    word("Cancel", State::withdraw),
-                    word("Close", State::agree_to_close),
+                    word(look, "Cancel", State::withdraw),
+                    word(look, "Close", State::agree_to_close),
                 ]))
         }
-        Shows::Asks(Asks::Branch(edit)) => {
-            area.children(under.panes.first().map(|pane| branch_field(*pane, edit)))
-        }
+        Shows::Asks(Asks::Branch(edit)) => area.children(
+            under
+                .panes
+                .first()
+                .map(|pane| branch_field(look, *pane, edit)),
+        ),
         Shows::Asks(Asks::Later(_)) => area
-            .child(said("Git is looking …").color(LOOK.dim))
-            .child(answers([word("Cancel", State::withdraw)])),
+            .child(said("Git is looking …").color(look.dim))
+            .child(answers([word(look, "Cancel", State::withdraw)])),
         Shows::Asks(Asks::Others(others)) => area
-            .child(col().w_full().children(others.iter().map(other)))
-            .child(answers([word("Cancel", State::withdraw)])),
+            .child(
+                col()
+                    .w_full()
+                    .children(others.iter().map(|tree| other(look, tree))),
+            )
+            .child(answers([word(look, "Cancel", State::withdraw)])),
         Shows::Asks(Asks::Remove(programs, removal)) => area
             .child(said(&question(programs, removal)))
             .child(answers([
-                word("Cancel", State::withdraw),
-                word("Remove", State::agree_to_remove),
+                word(look, "Cancel", State::withdraw),
+                word(look, "Remove", State::agree_to_remove),
             ])),
-        Shows::Works(_, what) => area.child(said(what).color(LOOK.dim)),
+        Shows::Works(_, what) => area.child(said(what).color(look.dim)),
         Shows::Failed(ticket, why) => {
             let ticket = *ticket;
             let hide = move |s: &mut State, _: &mut Tx| {
@@ -422,7 +429,8 @@ pub(crate) fn under(under: &Under) -> El {
                     |under: &Under| matches!(under.shows, Shows::Failed(its, _) if its == ticket);
                 s.sidebar.under.retain(|under| !is_it(under));
             };
-            area.child(said(why)).child(answers([word("OK", hide)]))
+            area.child(said(why))
+                .child(answers([word(look, "OK", hide)]))
         }
     }
 }
@@ -452,7 +460,7 @@ fn question(programs: &[String], removal: &Removal) -> String {
     lines.join("\n")
 }
 
-fn other(Worktree { folder, branch, .. }: &Worktree) -> El {
+fn other(look: &Look, Worktree { folder, branch, .. }: &Worktree) -> El {
     let name = branch.clone();
     let name = name.unwrap_or_else(|| knui_core::name(folder));
     let open = folder.clone();
@@ -463,11 +471,11 @@ fn other(Worktree { folder, branch, .. }: &Worktree) -> El {
         .px(8.0)
         .center_y()
         .radius(6.0)
-        .hover_fill(LOOK.surface)
+        .hover_fill(look.surface)
         .child(
             text(name)
                 .font(SMALL)
-                .color(LOOK.text)
+                .color(look.text)
                 .truncate()
                 .min_w(0.0),
         )
@@ -478,11 +486,11 @@ fn answers<const COUNT: usize>(answers: [El; COUNT]) -> El {
     row().w_full().gap(4.0).justify_end().children(answers)
 }
 
-fn branch_field(pane: PaneId, edit: &TextEdit) -> El {
-    let field = field(edit)
+fn branch_field(look: &Look, pane: PaneId, edit: &TextEdit) -> El {
+    let field = field(look, edit)
         .key(Part::Branch.key(pane))
         .label("Branch of the new worktree")
-        .placeholder("Branch of the new worktree", LOOK.dim)
+        .placeholder("Branch of the new worktree", look.dim)
         .w_full()
         .on_edit_opt(State::branch)
         .on_submit(State::add_worktree)
@@ -499,7 +507,7 @@ fn branch_field(pane: PaneId, edit: &TextEdit) -> El {
         .px(8.0)
         .center_y()
         .radius(6.0)
-        .fill(LOOK.surface)
-        .border(LINE, LOOK.border)
+        .fill(look.surface)
+        .border(LINE, look.border)
         .child(field)
 }

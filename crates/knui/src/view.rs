@@ -5,7 +5,7 @@ use knui_wire::Shortcut;
 use rune::{Cursor, Cx, El, Icon, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::icons;
-use crate::look::{HEADING, LOOK, NAME, PLAIN, SAID};
+use crate::look::{HEADING, Look, NAME, PLAIN, SAID};
 use crate::menu::{self, Menu};
 use crate::page::field;
 use crate::panel::{self, panel};
@@ -36,6 +36,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => problem(s).unwrap_or_else(el),
         Some(layout) => match layout.shown_space() {
             None => message(
+                s.look,
                 "A space is a folder with its terminals and pages.",
                 "Open a folder",
                 |_, tx| shell::pick_folder(tx),
@@ -76,7 +77,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     row()
         .w_full()
         .h_full()
-        .fill(LOOK.chrome)
+        .fill(s.look.chrome)
         .children(sidebar.map(|layout| self::sidebar(s, layout, cx.chrome_insets().leading)))
         .child(work)
         .children(panel.into_iter().flatten())
@@ -89,42 +90,48 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// Why knui-server can't be used.
 fn problem(s: &State) -> Option<El> {
     let problem = text(s.core.problem()?.to_owned()).font(SAID).wrap();
-    Some(problem.w_full().px(16.0).py(8.0).color(LOOK.blocked))
+    Some(problem.w_full().px(16.0).py(8.0).color(s.look.blocked))
 }
 
 /// A small square with an icon.
 pub(crate) fn button(
+    look: &Look,
     sign: &'static Icon,
     label: &str,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let sign = icon(sign, 14.0).color(LOOK.dim).group_color(LOOK.text);
-    ghost(label, press).w(TAB).child(sign)
+    let sign = icon(sign, 14.0).color(look.dim).group_color(look.text);
+    ghost(look, label, press).w(TAB).child(sign)
 }
 
 /// A button that says what it does.
-pub(crate) fn word(said: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let sign = text(said.to_owned()).font(HEADING).color(LOOK.text);
-    ghost(said, press).px(8.0).fill(LOOK.raised).child(sign)
+pub(crate) fn word(look: &Look, said: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let sign = text(said.to_owned()).font(HEADING).color(look.text);
+    ghost(look, said, press)
+        .px(8.0)
+        .fill(look.raised)
+        .child(sign)
 }
 
-fn ghost(label: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+fn ghost(look: &Look, label: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .h(TAB)
         .center()
         .radius(6.0)
         .label(label.to_owned())
         .hover_group()
-        .hover(LOOK.hovered())
+        .hover(look.hovered())
         .on_press(press)
 }
 
 /// The top of the window. What is free of it moves the window.
 fn top(s: &State, cx: &Cx<State>) -> El {
     let space = s.layout().and_then(|layout| layout.shown_space());
-    let toggle = s.sidebar.hidden.then(sidebar::toggle);
-    let new = space.map(|_| menu::plus(Menu::Tabs, "New terminal or agent"));
-    let toggle_panel = space.filter(|_| !s.has_panel()).map(|_| panel::toggle());
+    let toggle = s.sidebar.hidden.then(|| sidebar::toggle(s.look));
+    let new = space.map(|_| menu::plus(s.look, Menu::Tabs, "New terminal or agent"));
+    let toggle_panel = space
+        .filter(|_| !s.has_panel())
+        .map(|_| panel::toggle(s.look));
     let buttons = cx.chrome_insets();
     let before = if s.sidebar.hidden {
         buttons.leading
@@ -185,10 +192,11 @@ fn tab(s: &State, tab: &Tab, shown: bool) -> El {
         title: title.unwrap_or(without),
         typed: typed
             .filter(|(pane, _)| s.typed_at(*pane) == Some(Place::Top))
-            .map(|(pane, edit)| name_field(pane, edit, without)),
-        after: most_urgent(activity).map(mark),
+            .map(|(pane, edit)| name_field(s.look, pane, edit, without)),
+        after: most_urgent(activity).map(|activity| mark(s.look, activity)),
     };
     let label = label.tab(
+        s.look,
         shown,
         move |s, tx| s.go(focused, tx),
         move |s, tx| s.change(tx, |layout| layout.close_tab(focused)),
@@ -197,11 +205,11 @@ fn tab(s: &State, tab: &Tab, shown: bool) -> El {
 }
 
 /// Takes a name for a tab, which is called `without` if it has none.
-pub(crate) fn name_field(pane: PaneId, typed: &TextEdit, without: &str) -> El {
-    field(typed)
+pub(crate) fn name_field(look: &Look, pane: PaneId, typed: &TextEdit, without: &str) -> El {
+    field(look, typed)
         .key(Part::Typed.key(pane))
         .label("Name of the tab")
-        .placeholder(without.to_owned(), LOOK.dim)
+        .placeholder(without.to_owned(), look.dim)
         .on_edit_opt(|s: &mut State| s.typed_edit())
         .on_submit(move |s: &mut State, tx: &mut Tx| s.name_tab(pane, tx))
         .on_escape(State::leave_typed)
@@ -229,8 +237,7 @@ pub(crate) struct Label<'a> {
 }
 
 /// The sign of something. While the pointer is over what it stands for, it is the button that closes that.
-fn closer(sign: El, title: &str, close: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let look = &*LOOK;
+fn closer(look: &Look, sign: El, title: &str, close: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let cross = row()
         .absolute(0.0, 0.0)
         .size(16.0, 16.0)
@@ -253,14 +260,14 @@ impl Label<'_> {
     /// Under the pointer its icon becomes the button that closes it.
     pub(crate) fn tab(
         self,
+        look: &Look,
         shown: bool,
         go: impl Fn(&mut State, &mut Tx) + 'static,
         close: impl Fn(&mut State, &mut Tx) + Copy + 'static,
     ) -> El {
-        let look = &*LOOK;
         let [least, most] = if shown { SHOWN_WIDTHS } else { TAB_WIDTHS };
         let least = least + self.after.as_ref().map_or(0.0, |_| MARK);
-        let sign = closer(self.sign, self.title, close);
+        let sign = closer(look, self.sign, self.title, close);
         let title = text(self.title.to_owned())
             .font(HEADING)
             .color(if shown { look.text } else { look.muted })
@@ -376,20 +383,20 @@ fn pane(s: &State, pane: &Pane, focus: Focus) -> El {
     let id = pane.id;
     // The panes beside the one with the keyboard step back.
     let quiet = focus.beside_others && focus.pane != id;
-    card()
+    card(s.look)
         .hover_group_pointer()
         .child(head(s, id, quiet))
         .child(terminal(s, id))
 }
 
 /// What a terminal or a page is on.
-pub(crate) fn card() -> El {
-    col().h_full().radius(RADIUS).fill(LOOK.surface)
+pub(crate) fn card(look: &Look) -> El {
+    col().h_full().radius(RADIUS).fill(look.surface)
 }
 
 /// Names a terminal. Its buttons show under the pointer.
 fn head(s: &State, id: PaneId, quiet: bool) -> El {
-    let look = &*LOOK;
+    let look = s.look;
     let title = text(s.pane_title(id).to_owned())
         .font(NAME)
         .color(look.text)
@@ -424,16 +431,18 @@ fn head(s: &State, id: PaneId, quiet: bool) -> El {
         .gap(4.0)
         .group_opacity(0.0, 1.0)
         .child(button(
+            look,
             &icons::SPLIT_RIGHT,
             "Terminal to the right",
             run(Shortcut::SplitRight),
         ))
         .child(button(
+            look,
             &icons::SPLIT_DOWN,
             "Terminal below",
             run(Shortcut::SplitDown),
         ))
-        .child(close(id));
+        .child(close(look, id));
     row()
         .w_full()
         .h(HEAD)
@@ -446,30 +455,35 @@ fn head(s: &State, id: PaneId, quiet: bool) -> El {
         .on_background_press(move |s: &mut State, tx: &mut Tx| s.go(id, tx))
 }
 
-fn close(id: PaneId) -> El {
-    button(&icons::X, "Close this pane", move |s: &mut State, tx| {
-        s.change(tx, |layout| layout.close(id));
-    })
+fn close(look: &Look, id: PaneId) -> El {
+    button(
+        look,
+        &icons::X,
+        "Close this pane",
+        move |s: &mut State, tx| {
+            s.change(tx, |layout| layout.close(id));
+        },
+    )
 }
 
 /// What a pane shows instead of a program or a page that ended. It keeps the keyboard, or the next key
 /// would go elsewhere.
-pub(crate) fn waiting(id: PaneId, said: &str, button: &str) -> El {
+pub(crate) fn waiting(look: &Look, id: PaneId, said: &str, button: &str) -> El {
     let again = move |s: &mut State, tx: &mut Tx| s.reload(id, tx);
-    focusable(message(said, button, again), id)
+    focusable(message(look, said, button, again), id)
 }
 
 fn terminal(s: &State, id: PaneId) -> El {
     match s.terminal(id).map(|terminal| &terminal.known.state) {
-        Some(Life::Failed(why)) => waiting(id, why, "Try again"),
+        Some(Life::Failed(why)) => waiting(s.look, id, why, "Try again"),
         Some(Life::Ended { code }) => {
             let said = match code {
                 Some(code) => format!("The program ended with code {code}."),
                 None => "The program was stopped.".to_owned(),
             };
-            waiting(id, &said, "Start again")
+            waiting(s.look, id, &said, "Start again")
         }
-        _ => focusable(s.terminals.element(id), id),
+        _ => focusable(s.terminals.element(s.look, id), id),
     }
 }
 
@@ -481,16 +495,21 @@ pub(crate) fn focusable(area: El, id: PaneId) -> El {
         .on_focus_change(move |s: &mut State, focused, tx| s.focus_changed(id, focused, tx))
 }
 
-fn message(said: &str, button: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+fn message(
+    look: &Look,
+    said: &str,
+    button: &str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     let button = text(button.to_owned())
         .font(SAID)
-        .color(LOOK.accent)
+        .color(look.accent)
         .on_press(press);
     col()
         .w_full()
         .grow(1.0)
         .center()
         .gap(12.0)
-        .child(text(said.to_owned()).font(PLAIN).color(LOOK.text))
+        .child(text(said.to_owned()).font(PLAIN).color(look.text))
         .child(button)
 }

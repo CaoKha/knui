@@ -7,7 +7,7 @@ use knui_wire::{Answer, Progress, Question, Use};
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 
 use crate::icons;
-use crate::look::{LOOK, SAID, SMALL};
+use crate::look::{Look, SAID, SMALL};
 use crate::shell::{self, Part, State};
 use crate::view::{LINE, button, word};
 use crate::web::{Asked, Download, Page};
@@ -59,7 +59,7 @@ pub(crate) fn address(typed: &str) -> String {
 /// The page's bar, and under it what the page asks.
 pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
     let sign = |sign, label, usable, press: fn(&mut State, PaneId, &mut Tx)| {
-        let button = button(sign, label, move |s, tx| press(s, pane, tx));
+        let button = button(s.look, sign, label, move |s, tx| press(s, pane, tx));
         if usable {
             button
         } else {
@@ -99,17 +99,16 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
         ))
         .child(load)
         .child(match s.typed(pane) {
-            Some(typed) => address_field(pane, typed),
-            None => address_text(pane, &page.url),
+            Some(typed) => address_field(s.look, pane, typed),
+            None => address_text(s.look, pane, &page.url),
         })
         .children(ads)
-        .children(page.download().map(|download| file(pane, download)));
-    let asked = page.question().map(|asked| question(pane, asked));
+        .children(page.download().map(|download| file(s.look, pane, download)));
+    let asked = page.question().map(|asked| question(s.look, pane, asked));
     col().w_full().child(bar).children(asked)
 }
 
-fn address_text(pane: PaneId, url: &str) -> El {
-    let look = &*LOOK;
+fn address_text(look: &Look, pane: PaneId, url: &str) -> El {
     let address = if url == shell::NEW_PAGE {
         "Search or type an address"
     } else {
@@ -135,14 +134,14 @@ fn address_text(pane: PaneId, url: &str) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.type_address(pane, tx))
 }
 
-fn address_field(pane: PaneId, typed: &TextEdit) -> El {
-    field(typed)
+fn address_field(look: &Look, pane: PaneId, typed: &TextEdit) -> El {
+    field(look, typed)
         .key(Part::Typed.key(pane))
         .label("Address")
         .grow(1.0)
         .min_w(0.0)
         .mx(8.0)
-        .placeholder("Search or type an address", LOOK.dim)
+        .placeholder("Search or type an address", look.dim)
         .on_edit_opt(|s: &mut State| s.typed_edit())
         .on_submit(State::visit)
         .on_escape(State::leave_typed)
@@ -153,8 +152,7 @@ fn address_field(pane: PaneId, typed: &TextEdit) -> El {
         })
 }
 
-pub(crate) fn field(edit: &TextEdit) -> El {
-    let look = &*LOOK;
+pub(crate) fn field(look: &Look, edit: &TextEdit) -> El {
     text_input(edit, SMALL)
         .single_line()
         .color(look.text)
@@ -162,7 +160,7 @@ pub(crate) fn field(edit: &TextEdit) -> El {
 }
 
 /// The file that the page saves, or saved.
-fn file(pane: PaneId, download: &Download) -> El {
+fn file(look: &Look, pane: PaneId, download: &Download) -> El {
     let (said, does) = match &download.progress {
         Progress::Running {
             percent: Some(percent),
@@ -171,7 +169,6 @@ fn file(pane: PaneId, download: &Download) -> El {
         Progress::Saved(_) => (download.name.clone(), "Show"),
         Progress::Failed => (format!("{} was not saved", download.name), "Hide"),
     };
-    let look = &*LOOK;
     let said = text(said)
         .font(SAID)
         .color(look.text)
@@ -181,14 +178,13 @@ fn file(pane: PaneId, download: &Download) -> El {
         .center_y()
         .pl(12.0)
         .child(said)
-        .child(word(does, move |s: &mut State, tx| {
+        .child(word(look, does, move |s: &mut State, tx| {
             s.end_download(pane, tx)
         }))
 }
 
 /// What the page asks, with the ways to answer.
-fn question(pane: PaneId, asked: &Asked) -> El {
-    let look = &*LOOK;
+fn question(look: &Look, pane: PaneId, asked: &Asked) -> El {
     let id = asked.id;
     let answer = move |answer: fn(&Asked) -> Answer| {
         move |s: &mut State, tx: &mut Tx| s.answer(pane, id, answer, tx)
@@ -211,7 +207,7 @@ fn question(pane: PaneId, asked: &Asked) -> El {
         }
     };
     let field = asked.field.as_ref().map(|edit| {
-        field(edit)
+        field(look, edit)
             .key(takes_answer.clone())
             .label("Answer")
             .w(200.0)
@@ -223,7 +219,7 @@ fn question(pane: PaneId, asked: &Asked) -> El {
             .on_focus_change(left)
     });
     let button = |sign: &str, press| {
-        word(sign, press)
+        word(look, sign, press)
             .focusable(true)
             .press_on_return()
             .on_focus_change(left)

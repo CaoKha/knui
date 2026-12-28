@@ -18,7 +18,7 @@ use rune::{
 
 use crate::icons;
 use crate::keyboard::Keyboard;
-use crate::look::LOOK;
+use crate::look::{Look, MACCHIATO};
 use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
 use crate::notices::Notices;
 use crate::page as bar;
@@ -37,6 +37,7 @@ const WINDOW_CHECK: Duration = Duration::from_millis(10);
 pub(crate) const NEW_PAGE: &str = "about:blank";
 
 pub(crate) struct State {
+    pub(crate) look: &'static Look,
     pub(crate) core: Core,
     pub(crate) terminals: Terminals,
     pub(crate) web: Web,
@@ -144,8 +145,10 @@ impl State {
         asked: Vec<Ask>,
         wake: Waker,
     ) -> Self {
+        let look = &*MACCHIATO;
         Self {
-            core: Core::start(server, session, Terminals::palette(), wake.clone()),
+            look,
+            core: Core::start(server, session, Terminals::palette(look), wake.clone()),
             terminals: Terminals::new(wake.clone()),
             panel: Panel::new(wake.clone()),
             menus: Menus::new(wake.clone()),
@@ -667,7 +670,7 @@ impl State {
     pub(crate) fn toggle_menu(&mut self, menu: Menu, button: [f32; 4], scale: f32) {
         let closed = self.close_menu();
         if !matches!(closed, Some(Offer::New(closed, _)) if closed == menu) {
-            self.menus.open_under(menu, button, scale);
+            self.menus.open_under(self.look, menu, button, scale);
         }
     }
 
@@ -684,14 +687,16 @@ impl State {
             }
         }
         deeds.push(Some(Deed::Close));
-        self.menus.open_deeds(pane, deeds, at, tx.scale());
+        self.menus
+            .open_deeds(self.look, pane, deeds, at, tx.scale());
     }
 
     /// Offers to rename the tab of a terminal, with the field in this place.
     pub(crate) fn offer_name(&mut self, pane: PaneId, place: Place, at: PointerPress, tx: &mut Tx) {
         self.close_menu();
         let deeds = vec![Some(Deed::RenameTab(place))];
-        self.menus.open_deeds(pane, deeds, at, tx.scale());
+        self.menus
+            .open_deeds(self.look, pane, deeds, at, tx.scale());
     }
 
     /// Closes the menu that is open or waits, and tells its page. Returns what was open.
@@ -717,7 +722,7 @@ impl State {
             return tx.wake_after(WINDOW_CHECK);
         }
         let question = menu.id;
-        if !self.menus.open_page(menu, tx.scale()) {
+        if !self.menus.open_page(self.look, menu, tx.scale()) {
             self.web.answer_menu(question, None);
         }
     }
@@ -841,9 +846,9 @@ impl State {
             (&icons::GLOBE, None)
         } else {
             let name = self.terminal(pane).and_then(Terminal::program);
-            icons::of_program(name.unwrap_or_default())
+            icons::of_program(self.look, name.unwrap_or_default())
         };
-        icon(sign, size).color(colour.unwrap_or(LOOK.muted))
+        icon(sign, size).color(colour.unwrap_or(self.look.muted))
     }
 
     /// Where the program of a pane works, from the home folder if it is in there.

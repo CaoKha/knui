@@ -15,7 +15,7 @@ use rune::{
 };
 
 use crate::boxes;
-use crate::look::{ANSI, LOOK, TERMINAL};
+use crate::look::{Look, TERMINAL};
 use crate::shell::State;
 
 /// How long after a lost connection to try again, while the server is there.
@@ -89,18 +89,13 @@ impl Terminals {
         }
     }
 
-    pub(crate) fn palette() -> Palette {
-        let look = &*LOOK;
-        let ansi = ANSI.map(|colour| {
-            let [_, rgb @ ..] = colour.to_be_bytes();
-            rgb
-        });
+    pub(crate) fn palette(look: &Look) -> Palette {
         Palette {
             theme: Theme {
                 foreground: to_rgb(look.text),
                 background: to_rgb(look.surface),
                 cursor: to_rgb(look.cursor),
-                ansi,
+                ansi: look.ansi.map(to_rgb),
             },
             selection: Colour(to_rgb(look.selection)),
         }
@@ -210,7 +205,7 @@ impl Terminals {
         self.cell = Some(cell);
     }
 
-    pub(crate) fn element(&self, pane: PaneId) -> El {
+    pub(crate) fn element(&self, look: &Look, pane: PaneId) -> El {
         let area = el()
             .w_full()
             .grow(1.0)
@@ -239,13 +234,12 @@ impl Terminals {
             rows = rows.grid_caret(place.column, place.row);
         }
         area.child(rows)
-            .children(self.caret(pane, view, cell))
-            .children(view.scroll_mark())
+            .children(self.caret(look, pane, view, cell))
+            .children(view.scroll_mark(look))
     }
 
-    fn caret(&self, pane: PaneId, view: &View, cell: Cell) -> Option<El> {
+    fn caret(&self, look: &Look, pane: PaneId, view: &View, cell: Cell) -> Option<El> {
         let (place, caret, colour) = view.caret?;
-        let look = &*LOOK;
         let left = PADDING + f32::from(place.column) * cell.width;
         let top = PADDING + f32::from(place.row) * cell.height;
         let line = 2.0_f32.max(1.0 / cell.scale);
@@ -442,7 +436,7 @@ impl View {
     }
 
     /// Where the rows are in the history, while they aren't at its end.
-    fn scroll_mark(&self) -> Option<El> {
+    fn scroll_mark(&self, look: &Look) -> Option<El> {
         if self.scrolled == 0 {
             return None;
         }
@@ -454,7 +448,7 @@ impl View {
             .grow(part)
             .min_h(16.0)
             .radius(2.0)
-            .fill(LOOK.dim);
+            .fill(look.dim);
         Some(
             rune::col()
                 .pin(None, Some(2.0), Some(2.0), Some(2.0))

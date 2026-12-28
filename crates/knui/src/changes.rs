@@ -14,7 +14,7 @@ use rune::{
 use crate::git::{self, Answer, Diff, File, Group, Id, Kind, Problem, Question, Section};
 use crate::icons;
 use crate::lines::{Shown, Side};
-use crate::look::{self, HEADING, LOOK, SAID, SMALL, TERMINAL};
+use crate::look::{HEADING, Look, SAID, SMALL, TERMINAL};
 use crate::panel::{heading, note};
 use crate::reader::Reader;
 use crate::shell::State;
@@ -320,40 +320,40 @@ impl Repository {
         key.map_or(Cow::Borrowed(""), Cow::Owned)
     }
 
-    fn row(&self, at: usize) -> Option<El> {
+    fn row(&self, look: &Look, at: usize) -> Option<El> {
         Some(match *self.list.rows.get(at)? {
             Row::Heading(section) => {
                 let section = self.list.sections().get(section)?;
                 heading(
+                    look,
                     section.name.clone(),
                     Some(section.files.len() + section.more),
                 )
             }
             Row::More(section) => {
                 let more = self.list.sections().get(section)?.more;
-                note(format!("And {more} more files."))
+                note(look, format!("And {more} more files."))
             }
             Row::Problem(section) => {
                 let problem = self.list.sections().get(section)?.problem.as_ref()?;
-                note(problem.to_string()).color(LOOK.blocked)
+                note(look, problem.to_string()).color(look.blocked)
             }
             Row::File(section, file) => {
                 let (section, file) = self.list.file(section, file)?;
-                self.file_row(section.group, file)
+                self.file_row(look, section.group, file)
             }
             Row::Said(section, file) => match &self.list.file(section, file)?.1.diff {
-                Some(Diff::Said(said)) => note((*said).to_owned()),
+                Some(Diff::Said(said)) => note(look, (*said).to_owned()),
                 _ => return None,
             },
             Row::Line(section, file, line) => match &self.list.file(section, file)?.1.diff {
-                Some(Diff::Lines(lines)) => self::line(&lines.get(line)?),
+                Some(Diff::Lines(lines)) => self::line(look, &lines.get(line)?),
                 _ => return None,
             },
         })
     }
 
-    fn file_row(&self, group: Group, file: &File) -> El {
-        let look = &*LOOK;
+    fn file_row(&self, look: &Look, group: Group, file: &File) -> El {
         let is_open = self.is_open(group, file);
         let fold = if is_open {
             &icons::CHEVRON_DOWN
@@ -433,8 +433,7 @@ impl Repository {
 }
 
 /// A line of a file. Long ones go on below.
-fn line(shown: &Shown) -> El {
-    let look = &*LOOK;
+fn line(look: &Look, shown: &Shown) -> El {
     let quiet = |said: String| text(said).font(CODE).color(look.dim);
     let (sign, colour) = match shown.side {
         Side::Gap => {
@@ -449,7 +448,7 @@ fn line(shown: &Shown) -> El {
     let number = quiet(shown.number.to_string());
     let sign = text(sign).font(CODE).color(colour.unwrap_or(look.dim));
     let colours = shown.parts.iter().filter_map(|part| {
-        let colour = look::of_code(part.token.name())?;
+        let colour = look.of_code(part.token.name())?;
         Some(ColorSpan::new(part.start as u32, part.end as u32, colour))
     });
     let line = row()
@@ -485,9 +484,9 @@ fn shown(s: &State) -> Option<&Repository> {
 }
 
 /// The list.
-pub(crate) fn list(changes: &Changes, root: &Path) -> El {
+pub(crate) fn list(look: &Look, changes: &Changes, root: &Path) -> El {
     let Some(repository) = changes.of(root) else {
-        return col().child(note("Asking git…".to_owned()));
+        return col().child(note(look, "Asking git…".to_owned()));
     };
     let list = col()
         .key(format!("changes-{}", root.display()))
@@ -495,9 +494,9 @@ pub(crate) fn list(changes: &Changes, root: &Path) -> El {
         .pb(8.0)
         .scroll(ScrollSpec::default());
     match &*repository.list.sections {
-        Err(problem) => return list.child(note(problem.to_string()).color(LOOK.blocked)),
+        Err(problem) => return list.child(note(look, problem.to_string()).color(look.blocked)),
         Ok(sections) if sections.is_empty() => {
-            return list.child(note("Nothing changed.".to_owned()));
+            return list.child(note(look, "Nothing changed.".to_owned()));
         }
         Ok(_) => {}
     }
@@ -518,7 +517,11 @@ pub(crate) fn list(changes: &Changes, root: &Path) -> El {
             repository.list.rows.len(),
             CODE_HEIGHT,
             |s: &State, at| shown(s).map_or(Cow::Borrowed(""), |it| it.key(at)),
-            |s: &State, at| shown(s).and_then(|it| it.row(at)).unwrap_or_else(el),
+            |s: &State, at| {
+                shown(s)
+                    .and_then(|it| it.row(s.look, at))
+                    .unwrap_or_else(el)
+            },
         )
         .virtual_rows_version(changes.revision),
     )

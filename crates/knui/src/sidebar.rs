@@ -7,7 +7,7 @@ use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::branches::Branches;
 use crate::icons;
-use crate::look::{self, BADGE, HEADING, LETTER, LOOK, NAME, PLAIN, SMALL};
+use crate::look::{BADGE, HEADING, LETTER, Look, NAME, PLAIN, SMALL};
 use crate::shell::{self, Place, State};
 use crate::under::{self, Under};
 use crate::view::{LINE, TOP, button, name_field};
@@ -142,8 +142,7 @@ pub(crate) fn says(activity: Activity) -> &'static str {
 }
 
 /// What an agent does, as a mark at the end of its line or tab.
-pub(crate) fn mark(activity: Activity) -> El {
-    let look = &*LOOK;
+pub(crate) fn mark(look: &Look, activity: Activity) -> El {
     let badge = |colour: rune::Color| {
         row()
             .size(14.0, 14.0)
@@ -166,7 +165,7 @@ pub(crate) fn mark(activity: Activity) -> El {
 
 /// `buttons` is the room that the window's own buttons take at the left, on desktops that have them there.
 pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
-    let look = &*LOOK;
+    let look = s.look;
     let agents: Vec<Agent> = agents(s, layout).collect();
     let shown = layout.shown_space();
     let shown = shown.map(|space| space.shown_tab().focused());
@@ -177,7 +176,9 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
             of.is_some_and(|of| std::ptr::eq(of, space))
         });
         let line = space_line(s, space, at == layout.shown());
-        [line].into_iter().chain(under.map(under::under))
+        [line]
+            .into_iter()
+            .chain(under.map(|under| under::under(look, under)))
     });
     let groups = Group::ALL.into_iter().flat_map(|group| {
         let members = agents
@@ -189,7 +190,7 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         let lines = members
             .filter(move |agent| open || shown == Some(agent.pane))
             .map(move |agent| agent_line(s, agent, shown == Some(agent.pane)));
-        let head = (count > 0).then(|| group_line(group, count, open));
+        let head = (count > 0).then(|| group_line(look, group, count, open));
         head.into_iter().chain(lines)
     });
     let none = agents.is_empty().then(|| {
@@ -207,33 +208,37 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         .gap(8.0)
         .center_y()
         .window_drag()
-        .child(toggle())
+        .child(toggle(look))
         .child(text("Knui").font(NAME).color(look.text));
-    let add = button(&icons::FOLDER_PLUS, "Open a folder as a space", |_, tx| {
-        shell::pick_folder(tx)
-    });
+    let add = button(
+        look,
+        &icons::FOLDER_PLUS,
+        "Open a folder as a space",
+        |_, tx| shell::pick_folder(tx),
+    );
     col()
         .w(WIDTH)
         .h_full()
         .border_sides([0.0, LINE, 0.0, 0.0], look.border)
         .child(brand)
-        .child(heading("Spaces").child(add))
+        .child(heading(look, "Spaces").child(add))
         .child(list("spaces").children(spaces))
-        .child(heading("Agents").border_sides([LINE, 0.0, 0.0, 0.0], look.border))
+        .child(heading(look, "Agents").border_sides([LINE, 0.0, 0.0, 0.0], look.border))
         .child(list("agents").children(none).children(groups))
 }
 
 /// Hides the sidebar, or shows it again.
-pub(crate) fn toggle() -> El {
+pub(crate) fn toggle(look: &Look) -> El {
     button(
+        look,
         &icons::PANEL_LEFT,
         "Show or hide the sidebar",
         |s: &mut State, _: &mut Tx| s.sidebar.hidden = !s.sidebar.hidden,
     )
 }
 
-fn heading(name: &'static str) -> El {
-    let name = text(name).font(HEADING).color(LOOK.muted).grow(1.0);
+fn heading(look: &Look, name: &'static str) -> El {
+    let name = text(name).font(HEADING).color(look.muted).grow(1.0);
     row()
         .w_full()
         .h(HEAD)
@@ -258,7 +263,7 @@ fn list(key: &'static str) -> El {
         .scroll(ScrollSpec::default())
 }
 
-fn line(key: String, height: f32, chosen: bool) -> El {
+fn line(look: &Look, key: String, height: f32, chosen: bool) -> El {
     let line = row()
         .key(key)
         .w_full()
@@ -268,14 +273,14 @@ fn line(key: String, height: f32, chosen: bool) -> El {
         .center_y()
         .radius(8.0);
     if chosen {
-        line.fill(LOOK.raised)
+        line.fill(look.raised)
     } else {
-        line.hover_fill(LOOK.surface)
+        line.hover_fill(look.surface)
     }
 }
 
 fn space_line(s: &State, space: &Space, chosen: bool) -> El {
-    let look = &*LOOK;
+    let look = s.look;
     let (name, tabs) = (&space.name, space.tabs());
     let first = tabs[0].root().panes().next().map_or(0, |pane| pane.id.0);
     let focused = space.focused();
@@ -289,8 +294,8 @@ fn space_line(s: &State, space: &Space, chosen: bool) -> El {
             .truncate()
             .min_w(0.0)
     });
-    line(format!("space-{first}"), SPACE, chosen)
-        .child(monogram(name))
+    line(look, format!("space-{first}"), SPACE, chosen)
+        .child(monogram(look, name))
         .child(
             text(name.clone())
                 .font(NAME)
@@ -304,10 +309,10 @@ fn space_line(s: &State, space: &Space, chosen: bool) -> El {
 }
 
 /// The first letter of a name, in the colour of the name.
-fn monogram(name: &str) -> El {
+fn monogram(look: &Look, name: &str) -> El {
     let letter = name.chars().find(|letter| letter.is_alphanumeric());
     let letter = letter.map(|letter| letter.to_uppercase().collect::<String>());
-    let colour = look::of_name(name);
+    let colour = look.of_name(name);
     let letter = text(letter.unwrap_or_default()).font(LETTER).color(colour);
     row()
         .size(16.0, 16.0)
@@ -317,8 +322,7 @@ fn monogram(name: &str) -> El {
         .child(letter)
 }
 
-fn group_line(group: Group, count: usize, open: bool) -> El {
-    let look = &*LOOK;
+fn group_line(look: &Look, group: Group, count: usize, open: bool) -> El {
     let said = |said: String| text(said).font(HEADING).color(look.dim);
     let arrow = if open {
         &icons::CHEVRON_DOWN
@@ -341,14 +345,14 @@ fn group_line(group: Group, count: usize, open: bool) -> El {
 }
 
 fn agent_line(s: &State, agent: &Agent, chosen: bool) -> El {
-    let look = &*LOOK;
+    let look = s.look;
     let pane = agent.pane;
     let group = Group::of(agent.activity);
     let leads = chosen || matches!(group, Group::NeedsYou | Group::Done);
     let typed = s.typed(pane);
     let typed = typed.filter(|_| s.typed_at(pane) == Some(Place::Agents));
     let name = match typed {
-        Some(edit) => name_field(pane, edit, s.pane_title(pane)),
+        Some(edit) => name_field(look, pane, edit, s.pane_title(pane)),
         None => text(agent.title.to_owned())
             .font(if leads { NAME } else { PLAIN })
             .color(if leads { look.text } else { look.muted })
@@ -375,10 +379,10 @@ fn agent_line(s: &State, agent: &Agent, chosen: bool) -> El {
     } else {
         does
     };
-    line(format!("agent-{}", pane.0), AGENT, chosen)
+    line(look, format!("agent-{}", pane.0), AGENT, chosen)
         .hover_group()
         .child(does)
-        .child(mark(agent.activity))
+        .child(mark(look, agent.activity))
         .on_press(move |s: &mut State, tx: &mut Tx| s.go(pane, tx))
         .on_secondary_press(move |s: &mut State, at, tx| s.offer_name(pane, Place::Agents, at, tx))
 }
