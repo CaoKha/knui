@@ -46,12 +46,14 @@ pub(crate) enum Pick {
 /// What can be done with a space.
 #[derive(Clone, Copy)]
 pub(crate) enum Deed {
+    NewWorktree,
     Close,
 }
 
 impl Deed {
     fn name(self) -> &'static str {
         match self {
+            Self::NewWorktree => "New worktree",
             Self::Close => "Close space",
         }
     }

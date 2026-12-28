@@ -40,6 +40,8 @@ install -Dm 644 packaging/knui.svg ~/.local/share/icons/hicolor/scalable/apps/kn
 sed "s|^Exec=.*|Exec=$PWD/target/release/knui|" packaging/knui.desktop > ~/.local/share/applications/knui.desktop
 ```
 
+A right click on a space makes a git worktree in `~/.knui/worktrees/<repository>/<branch>`. A new branch starts from the commit that the space is on.
+
 When the computer was off, each shell opens where it was. Agents don't start again by themselves: pick their last conversation there, such as with `/resume` in Claude Code.
 
 Pages save files in your downloads folder. The panel reads changes with `git`, and pull requests and issues with [`gh`](https://cli.github.com) and its login, from the host that `gh` uses by default. Their pages open in the app's own browser, so for private repositories sign in to GitHub there once.

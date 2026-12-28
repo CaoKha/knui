@@ -4,15 +4,15 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::OpenOptions;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Seek};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use rustix::fs::OFlags;
+use rustix::fs::{MemfdFlags, OFlags, memfd_create};
 use rustix::io::Errno;
 
 use crate::lines::{Lines, language};
@@ -405,43 +405,62 @@ impl<'a> Git<'a> {
 
     /// What git writes, and whether it found what it was asked for.
     fn run(&self, args: &[&str], paths: &[&OsStr]) -> Result<(Vec<u8>, bool), Problem> {
-        let mut git = Command::new("timeout");
-        git.args([
-            PATIENCE,
-            "git",
-            "--no-optional-locks",
-            "--literal-pathspecs",
-        ])
-        .args(args)
-        .args(paths)
-        .current_dir(self.root)
-        // It would load what a partial clone left out.
-        .env("GIT_NO_LAZY_FETCH", "1")
-        // It would win over the number of lines that is asked for.
-        .env_remove("GIT_DIFF_OPTS")
-        .env("GIT_CONFIG_COUNT", self.settings.len().to_string())
-        .stdin(Stdio::null());
+        let mut git = command(PATIENCE);
+        git.args(["--no-optional-locks", "--literal-pathspecs"])
+            .args(args)
+            .args(paths)
+            .current_dir(self.root)
+            // It would load what a partial clone left out.
+            .env("GIT_NO_LAZY_FETCH", "1")
+            // It would win over the number of lines that is asked for.
+            .env_remove("GIT_DIFF_OPTS")
+            .env("GIT_CONFIG_COUNT", self.settings.len().to_string());
         for (at, (name, value)) in self.settings.iter().enumerate() {
             git.env(format!("GIT_CONFIG_KEY_{at}"), name);
             git.env(format!("GIT_CONFIG_VALUE_{at}"), value);
         }
-        if let Some(path) = programs::path() {
-            git.env("PATH", path);
-        }
-        let output = git
-            .output()
-            .map_err(|error| Problem::Said(error.to_string()))?;
-        match output.status.code() {
-            Some(0) => Ok((output.stdout, true)),
-            Some(1) if output.stderr.is_empty() => Ok((output.stdout, false)),
-            Some(124) => Err(Problem::Slow),
-            Some(126 | 127) => Err(Problem::NoProgram),
-            _ => {
-                let said = String::from_utf8_lossy(&output.stderr);
-                Err(Problem::Said(said.trim().to_owned()))
-            }
+        output(git)
+    }
+}
+
+/// The user's own git, which may take so many seconds.
+pub(crate) fn command(patience: &str) -> Command {
+    let mut git = Command::new("timeout");
+    git.args([patience, "git"]).stdin(Stdio::null());
+    if let Some(path) = programs::path() {
+        git.env("PATH", path);
+    }
+    git
+}
+
+/// What git writes, and whether it found what it was asked for.
+pub(crate) fn output(mut git: Command) -> Result<(Vec<u8>, bool), Problem> {
+    let mut run = || -> io::Result<_> {
+        // Not pipes: a program that a hook leaves running would keep them open.
+        let file = || memfd_create("knui-git", MemfdFlags::CLOEXEC).map(fs::File::from);
+        let (mut said, mut wrong) = (file()?, file()?);
+        git.stdout(said.try_clone()?).stderr(wrong.try_clone()?);
+        let status = git.status()?;
+        Ok((status, read_all(&mut said)?, read_all(&mut wrong)?))
+    };
+    let (status, said, wrong) = run().map_err(|error| Problem::Said(error.to_string()))?;
+    match status.code() {
+        Some(0) => Ok((said, true)),
+        Some(1) if wrong.is_empty() => Ok((said, false)),
+        Some(124) => Err(Problem::Slow),
+        Some(126 | 127) => Err(Problem::NoProgram),
+        _ => {
+            let wrong = String::from_utf8_lossy(&wrong);
+            Err(Problem::Said(wrong.trim().to_owned()))
         }
     }
+}
+
+fn read_all(file: &mut fs::File) -> io::Result<Vec<u8>> {
+    let mut all = Vec::new();
+    file.rewind()?;
+    file.read_to_end(&mut all)?;
+    Ok(all)
 }
 
 /// So that the user's settings don't change what git writes.

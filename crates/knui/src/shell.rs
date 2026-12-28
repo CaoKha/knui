@@ -8,7 +8,7 @@ use std::{env, mem};
 
 use knui_core::{
     Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View, ViewId,
-    name,
+    name, repository,
 };
 use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
 use rune::{
@@ -23,10 +23,12 @@ use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
-use crate::sidebar::{self, Closing, QUESTION, Sidebar};
+use crate::sidebar::{self, Sidebar};
 use crate::terminal::Terminals;
+use crate::under::{Asks, Shows};
 use crate::view;
 use crate::web::{Asked, Change, Files, Page, PageMenu, Web, selected};
+use crate::worktree::Worktrees;
 
 /// How soon to look again for a page's window, which Rune makes with the first frame that has the page.
 const WINDOW_CHECK: Duration = Duration::from_millis(10);
@@ -40,6 +42,7 @@ pub(crate) struct State {
     pub(crate) sidebar: Sidebar,
     pub(crate) panel: Panel,
     pub(crate) menus: Menus,
+    pub(crate) worktrees: Worktrees,
     notices: Notices,
     /// A menu that opens once no mouse button is down, as a page keeps the mouse until then.
     next_menu: Option<PageMenu>,
@@ -89,6 +92,8 @@ pub(crate) enum Part {
     Content,
     /// The field for the page's address, or for the name of the terminal's tab.
     Typed,
+    /// The field under the space, for the branch of a new worktree.
+    Branch,
     /// What takes the answer to a question of the page.
     Answer(QuestionId),
 }
@@ -99,6 +104,7 @@ impl Part {
         match self {
             Self::Content => format!("pane-{}", pane.0),
             Self::Typed => format!("typed-{}", pane.0),
+            Self::Branch => format!("branch-{}", pane.0),
             Self::Answer(id) => format!("answer-{}-{}", pane.0, id.0),
         }
     }
@@ -130,6 +136,7 @@ impl State {
             terminals: Terminals::new(wake.clone()),
             panel: Panel::new(wake.clone()),
             menus: Menus::new(wake.clone()),
+            worktrees: Worktrees::new(wake.clone()),
             notices: Notices::new(),
             next_menu: None,
             web: Web::new(profile, downloads, adblock, wake),
@@ -152,7 +159,7 @@ impl State {
     }
 
     /// The terminal or page that should have the keyboard.
-    fn chosen(&self) -> Option<PaneId> {
+    pub(crate) fn chosen(&self) -> Option<PaneId> {
         self.shown_space().map(Space::focused)
     }
 
@@ -193,11 +200,10 @@ impl State {
         let space = workspace.layout().space_of(pane);
         let programs = space.map_or_else(Vec::new, |space| workspace.at_work(space));
         if programs.iter().all(|program| agreed.contains(program)) {
-            self.sidebar.closing = None;
+            self.clear_under(pane);
             return self.change(tx, |layout| layout.close_space(pane));
         }
-        self.sidebar.closing = Some(Closing { pane, programs });
-        tx.scroll_into_view(QUESTION);
+        self.put_under(pane, Shows::Asks(Asks::Close(programs)), tx);
     }
 
     /// Shows a terminal or a page and gives it the keyboard.
@@ -261,6 +267,7 @@ impl State {
     }
 
     pub(crate) fn run(&mut self, shortcut: Shortcut, tx: &mut Tx) {
+        self.withdraw_branch(tx);
         if shortcut == Shortcut::NewSpace {
             return pick_folder(tx);
         }
@@ -626,15 +633,11 @@ impl State {
     /// Offers what can be done with the space of a pane.
     pub(crate) fn offer_deeds(&mut self, pane: PaneId, at: PointerPress, tx: &mut Tx) {
         self.close_menu();
-        self.menus
-            .open_space(pane, vec![Deed::Close], at, tx.scale());
-    }
-
-    /// Does what the user picked from the menu of a space.
-    fn act(&mut self, pane: PaneId, deed: Deed, tx: &mut Tx) {
-        match deed {
-            Deed::Close => self.close_space(pane, &[], tx),
-        }
+        let space = self.layout().and_then(|layout| layout.space_of(pane));
+        let repository = space.and_then(|space| repository(space.folder()));
+        let deeds = repository.map(|_| Deed::NewWorktree);
+        let deeds = deeds.into_iter().chain([Deed::Close]).collect();
+        self.menus.open_space(pane, deeds, at, tx.scale());
     }
 
     /// Closes the menu that is open or waits, and tells its page. Returns what was open.
@@ -694,6 +697,9 @@ impl State {
 
     /// What should have the keyboard.
     fn wanted_focus(&self) -> Option<(PaneId, Part)> {
+        if let Some(pane) = self.types_branch() {
+            return Some((pane, Part::Branch));
+        }
         let pane = self.chosen()?;
         let question = self.web.page(page(pane)).and_then(Page::question);
         let part = match question.filter(|asked| asked.is_dialog()) {
@@ -994,6 +1000,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Choice::OfSpace(pane, deed)) => s.act(pane, deed, tx),
         None => {}
     }
+    changed |= s.hear_git(tx);
     let mut changes = mem::take(&mut s.changes);
     if s.web.update(&mut changes) {
         tx.request_poll();

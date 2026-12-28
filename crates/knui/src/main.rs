@@ -20,8 +20,10 @@ mod reader;
 mod shell;
 mod sidebar;
 mod terminal;
+mod under;
 mod view;
 mod web;
+mod worktree;
 
 use std::fs::{DirBuilder, File, TryLockError};
 use std::os::unix::fs::DirBuilderExt;

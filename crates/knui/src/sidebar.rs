@@ -9,7 +9,8 @@ use crate::branches::Branches;
 use crate::icons;
 use crate::look::{self, BADGE, HEADING, LETTER, LOOK, NAME, PLAIN, SMALL};
 use crate::shell::{self, State};
-use crate::view::{LINE, TOP, button, closer, word};
+use crate::under::{self, Under};
+use crate::view::{LINE, TOP, button, closer};
 
 pub(crate) const WIDTH: f32 = 256.0;
 /// The heights of a heading, a space and an agent.
@@ -20,8 +21,6 @@ const AGENT: f32 = 36.0;
 const LONGEST_NAME: f32 = 150.0;
 /// The same for the space beside an agent.
 const LONGEST_SPACE: f32 = 80.0;
-/// The key of the question whether to close a space.
-pub(crate) const QUESTION: &str = "close-space";
 /// How often the times of the agents are drawn again.
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -32,16 +31,9 @@ pub(crate) struct Sidebar {
     /// The groups that are not as they are at first.
     turned: Vec<Group>,
     pub(crate) branches: Branches,
-    pub(crate) closing: Option<Closing>,
+    pub(crate) under: Vec<Under>,
     /// When the times of the agents were drawn.
     drawn: Option<Instant>,
-}
-
-/// Asks whether to close a space, as that ends these programs.
-pub(crate) struct Closing {
-    /// One of the space.
-    pub(crate) pane: PaneId,
-    pub(crate) programs: Vec<String>,
 }
 
 impl Sidebar {
@@ -179,14 +171,13 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
     let shown = layout.shown_space();
     let shown = shown.map(|space| space.shown_tab().focused());
     let spaces = layout.spaces().iter().enumerate();
-    let closing = s.sidebar.closing.as_ref();
-    let asked = closing.and_then(|closing| layout.space_of(closing.pane));
     let spaces = spaces.flat_map(|(at, space)| {
-        let asks = asked.is_some_and(|asked| std::ptr::eq(asked, space));
-        let question = closing.filter(|_| asks).map(question);
-        [space_line(s, space, at == layout.shown())]
-            .into_iter()
-            .chain(question)
+        let under = s.sidebar.under.iter().filter(|under| {
+            let of = under.space(layout);
+            of.is_some_and(|of| std::ptr::eq(of, space))
+        });
+        let line = space_line(s, space, at == layout.shown());
+        [line].into_iter().chain(under.map(under::under))
     });
     let groups = Group::ALL.into_iter().flat_map(|group| {
         let members = agents
@@ -312,30 +303,6 @@ fn space_line(s: &State, space: &Space, chosen: bool) -> El {
         .child(row().grow(1.0).min_w(0.0).justify_end().children(branch))
         .on_press(move |s: &mut State, tx: &mut Tx| s.go(focused, tx))
         .on_secondary_press(move |s: &mut State, at, tx| s.offer_deeds(focused, at, tx))
-}
-
-fn question(Closing { pane, programs }: &Closing) -> El {
-    let pane = *pane;
-    let said = format!("Still running: {}", programs.join(", "));
-    let close = word("Close", move |s, tx| {
-        let agreed = s.sidebar.closing.take();
-        let agreed = agreed.map_or_else(Vec::new, |closing| closing.programs);
-        s.close_space(pane, &agreed, tx);
-    });
-    let cancel = word("Cancel", |s, _| s.sidebar.closing = None);
-    col()
-        .key(QUESTION)
-        .w_full()
-        .padding(8.0)
-        .gap(8.0)
-        .child(text(said).font(SMALL).color(LOOK.text).wrap())
-        .child(
-            row()
-                .w_full()
-                .gap(4.0)
-                .justify_end()
-                .children([cancel, close]),
-        )
 }
 
 /// The first letter of a name, in the colour of the name.
