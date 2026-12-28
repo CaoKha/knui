@@ -1,6 +1,6 @@
 # Knui design
 
-One dark window, laid out as the Herdr T4 layout of herdr-app. The work fills it: everything around the panes stays quiet, and only an agent that needs you stands out.
+One window, laid out as the Herdr T4 layout of herdr-app. The work fills it: everything around the panes stays quiet, and only an agent that needs you stands out.
 
 ## Layout
 
@@ -27,7 +27,7 @@ One dark window, laid out as the Herdr T4 layout of herdr-app. The work fills it
 
 ## Colours
 
-Catppuccin Macchiato, in `look.rs`. The window is `chrome`, a pane `surface`, a chosen line `raised`. Only spaces, a few programs, terminals and these marks have a colour:
+There are 18 themes, 13 dark ones and 5 light ones, with the colours that Herdr gives them (`themes.rs`). Catppuccin Macchiato is the default. A theme colours the window and the terminals. Where small text or a mark is too pale, it gets darker in a light theme and lighter in a dark one, until it has a contrast of 3 on the window, a pane and a chosen line. On a tint, such as that of a new line in a diff, it can have a little less. Terminals keep the colours as they are. The window is `chrome`, a pane `surface`, a chosen line `raised` (`look.rs`). Only spaces, a few programs, terminals and these marks have a colour:
 
 | Agent | Mark | Order |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ Catppuccin Macchiato, in `look.rs`. The window is `chrome`, a pane `surface`, a 
 | closed, checks failed | red |
 | checks are running | yellow dashed ring |
 
-Code in a diff has the colours of Catppuccin too (`of_code` in `look.rs`): purple keywords, green strings, orange numbers, blue functions, yellow types, grey comments. The sign and the background say what is new or old, never the colour of the text.
+Code in a diff has the colours of the theme too (`of_code` in `look.rs`), as Herdr picks them: keywords in its magenta, strings green, numbers and tags red, functions its accent, types yellow, constants and operators cyan, comments grey. The sign and the background say what is new or old, never the colour of the text.
 
 ## Type
 
@@ -60,6 +60,7 @@ Icons are 12 to 16, of one colour. `icons/LICENSES.md` says where they come from
 - **Ended or crashed:** what happened, in one line, and one button that starts it again.
 - **No changes:** "Nothing changed", or why it isn't known, in one line: no repository, or what `git` says. A file without lines says why: not text, or too much to show.
 - **No lists:** why, in one line: no repository, no `gh`, or what `gh` says. Lists of before stay under it. GitHub is asked again every minute, when the branch changes, and by the button, but only while a list shows and the window is in front.
+- **Settings that can't be read, or name no theme:** why, in one line over the panes. The first theme is used.
 - **knui-server can't be reached:** one line over the panes. The panes stay, and it is tried again by itself.
 
 ## Keys

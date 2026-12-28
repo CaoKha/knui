@@ -36,7 +36,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => problem(s).unwrap_or_else(el),
         Some(layout) => match layout.shown_space() {
             None => message(
-                s.look,
+                s.look(),
                 "A space is a folder with its terminals and pages.",
                 "Open a folder",
                 |_, tx| shell::pick_folder(tx),
@@ -77,7 +77,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     row()
         .w_full()
         .h_full()
-        .fill(s.look.chrome)
+        .fill(s.look().chrome)
         .children(sidebar.map(|layout| self::sidebar(s, layout, cx.chrome_insets().leading)))
         .child(work)
         .children(panel.into_iter().flatten())
@@ -87,10 +87,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_window_focus(|s: &mut State, active, tx| s.activate(active, tx))
 }
 
-/// Why knui-server can't be used.
+/// Why knui-server can't be used, or the settings.
 fn problem(s: &State) -> Option<El> {
-    let problem = text(s.core.problem()?.to_owned()).font(SAID).wrap();
-    Some(problem.w_full().px(16.0).py(8.0).color(s.look.blocked))
+    let problem = text(s.core.problem().or(s.settings.problem())?.to_owned())
+        .font(SAID)
+        .wrap();
+    Some(problem.w_full().px(16.0).py(8.0).color(s.look().blocked))
 }
 
 /// A small square with an icon.
@@ -127,11 +129,11 @@ fn ghost(look: &Look, label: &str, press: impl Fn(&mut State, &mut Tx) + 'static
 /// The top of the window. What is free of it moves the window.
 fn top(s: &State, cx: &Cx<State>) -> El {
     let space = s.layout().and_then(|layout| layout.shown_space());
-    let toggle = s.sidebar.hidden.then(|| sidebar::toggle(s.look));
-    let new = space.map(|_| menu::plus(s.look, Menu::Tabs, "New terminal or agent"));
+    let toggle = s.sidebar.hidden.then(|| sidebar::toggle(s.look()));
+    let new = space.map(|_| menu::plus(s.look(), Menu::Tabs, "New terminal or agent"));
     let toggle_panel = space
         .filter(|_| !s.has_panel())
-        .map(|_| panel::toggle(s.look));
+        .map(|_| panel::toggle(s.look()));
     let buttons = cx.chrome_insets();
     let before = if s.sidebar.hidden {
         buttons.leading
@@ -192,11 +194,11 @@ fn tab(s: &State, tab: &Tab, shown: bool) -> El {
         title: title.unwrap_or(without),
         typed: typed
             .filter(|(pane, _)| s.typed_at(*pane) == Some(Place::Top))
-            .map(|(pane, edit)| name_field(s.look, pane, edit, without)),
-        after: most_urgent(activity).map(|activity| mark(s.look, activity)),
+            .map(|(pane, edit)| name_field(s.look(), pane, edit, without)),
+        after: most_urgent(activity).map(|activity| mark(s.look(), activity)),
     };
     let label = label.tab(
-        s.look,
+        s.look(),
         shown,
         move |s, tx| s.go(focused, tx),
         move |s, tx| s.change(tx, |layout| layout.close_tab(focused)),
@@ -383,7 +385,7 @@ fn pane(s: &State, pane: &Pane, focus: Focus) -> El {
     let id = pane.id;
     // The panes beside the one with the keyboard step back.
     let quiet = focus.beside_others && focus.pane != id;
-    card(s.look)
+    card(s.look())
         .hover_group_pointer()
         .child(head(s, id, quiet))
         .child(terminal(s, id))
@@ -396,7 +398,7 @@ pub(crate) fn card(look: &Look) -> El {
 
 /// Names a terminal. Its buttons show under the pointer.
 fn head(s: &State, id: PaneId, quiet: bool) -> El {
-    let look = s.look;
+    let look = s.look();
     let title = text(s.pane_title(id).to_owned())
         .font(NAME)
         .color(look.text)
@@ -475,15 +477,15 @@ pub(crate) fn waiting(look: &Look, id: PaneId, said: &str, button: &str) -> El {
 
 fn terminal(s: &State, id: PaneId) -> El {
     match s.terminal(id).map(|terminal| &terminal.known.state) {
-        Some(Life::Failed(why)) => waiting(s.look, id, why, "Try again"),
+        Some(Life::Failed(why)) => waiting(s.look(), id, why, "Try again"),
         Some(Life::Ended { code }) => {
             let said = match code {
                 Some(code) => format!("The program ended with code {code}."),
                 None => "The program was stopped.".to_owned(),
             };
-            waiting(s.look, id, &said, "Start again")
+            waiting(s.look(), id, &said, "Start again")
         }
-        _ => focusable(s.terminals.element(s.look, id), id),
+        _ => focusable(s.terminals.element(s.look(), id), id),
     }
 }
 

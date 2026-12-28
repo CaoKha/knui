@@ -471,7 +471,7 @@ fn other(look: &Look, Worktree { folder, branch, .. }: &Worktree) -> El {
         .px(8.0)
         .center_y()
         .radius(6.0)
-        .hover_fill(look.surface)
+        .hover_fill(look.hovered())
         .child(
             text(name)
                 .font(SMALL)

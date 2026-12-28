@@ -18,12 +18,13 @@ use rune::{
 
 use crate::icons;
 use crate::keyboard::Keyboard;
-use crate::look::{Look, MACCHIATO};
+use crate::look::Look;
 use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
 use crate::removal::{self, Removal};
+use crate::settings::Settings;
 use crate::sidebar::{self, Sidebar};
 use crate::terminal::Terminals;
 use crate::under::{Asks, Shows};
@@ -37,7 +38,7 @@ const WINDOW_CHECK: Duration = Duration::from_millis(10);
 pub(crate) const NEW_PAGE: &str = "about:blank";
 
 pub(crate) struct State {
-    pub(crate) look: &'static Look,
+    pub(crate) settings: Settings,
     pub(crate) core: Core,
     pub(crate) terminals: Terminals,
     pub(crate) web: Web,
@@ -137,18 +138,17 @@ const SHELL: Vec<String> = Vec::new();
 
 impl State {
     pub(crate) fn new(
-        profile: PathBuf,
-        downloads: PathBuf,
-        adblock: PathBuf,
+        settings: Settings,
+        web: Web,
         server: PathBuf,
         session: BTreeMap<String, String>,
         asked: Vec<Ask>,
         wake: Waker,
     ) -> Self {
-        let look = &*MACCHIATO;
+        let palette = Terminals::palette(settings.look());
         Self {
-            look,
-            core: Core::start(server, session, Terminals::palette(look), wake.clone()),
+            settings,
+            core: Core::start(server, session, palette, wake.clone()),
             terminals: Terminals::new(wake.clone()),
             panel: Panel::new(wake.clone()),
             menus: Menus::new(wake.clone()),
@@ -156,7 +156,7 @@ impl State {
             removals: Vec::new(),
             notices: Notices::new(),
             next_menu: None,
-            web: Web::new(profile, downloads, adblock, wake),
+            web,
             sidebar: Sidebar::default(),
             active: false,
             focused: None,
@@ -165,6 +165,10 @@ impl State {
             keyboard: Keyboard::default(),
             typed: None,
         }
+    }
+
+    pub(crate) fn look(&self) -> &'static Look {
+        self.settings.look()
     }
 
     pub(crate) fn layout(&self) -> Option<&Layout> {
@@ -670,7 +674,7 @@ impl State {
     pub(crate) fn toggle_menu(&mut self, menu: Menu, button: [f32; 4], scale: f32) {
         let closed = self.close_menu();
         if !matches!(closed, Some(Offer::New(closed, _)) if closed == menu) {
-            self.menus.open_under(self.look, menu, button, scale);
+            self.menus.open_under(self.look(), menu, button, scale);
         }
     }
 
@@ -688,7 +692,7 @@ impl State {
         }
         deeds.push(Some(Deed::Close));
         self.menus
-            .open_deeds(self.look, pane, deeds, at, tx.scale());
+            .open_deeds(self.look(), pane, deeds, at, tx.scale());
     }
 
     /// Offers to rename the tab of a terminal, with the field in this place.
@@ -696,7 +700,7 @@ impl State {
         self.close_menu();
         let deeds = vec![Some(Deed::RenameTab(place))];
         self.menus
-            .open_deeds(self.look, pane, deeds, at, tx.scale());
+            .open_deeds(self.look(), pane, deeds, at, tx.scale());
     }
 
     /// Closes the menu that is open or waits, and tells its page. Returns what was open.
@@ -722,7 +726,7 @@ impl State {
             return tx.wake_after(WINDOW_CHECK);
         }
         let question = menu.id;
-        if !self.menus.open_page(self.look, menu, tx.scale()) {
+        if !self.menus.open_page(self.look(), menu, tx.scale()) {
             self.web.answer_menu(question, None);
         }
     }
@@ -846,9 +850,9 @@ impl State {
             (&icons::GLOBE, None)
         } else {
             let name = self.terminal(pane).and_then(Terminal::program);
-            icons::of_program(self.look, name.unwrap_or_default())
+            icons::of_program(self.look(), name.unwrap_or_default())
         };
-        icon(sign, size).color(colour.unwrap_or(self.look.muted))
+        icon(sign, size).color(colour.unwrap_or(self.look().muted))
     }
 
     /// Where the program of a pane works, from the home folder if it is in there.

@@ -59,7 +59,7 @@ pub(crate) fn address(typed: &str) -> String {
 /// The page's bar, and under it what the page asks.
 pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
     let sign = |sign, label, usable, press: fn(&mut State, PaneId, &mut Tx)| {
-        let button = button(s.look, sign, label, move |s, tx| press(s, pane, tx));
+        let button = button(s.look(), sign, label, move |s, tx| press(s, pane, tx));
         if usable {
             button
         } else {
@@ -99,12 +99,15 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
         ))
         .child(load)
         .child(match s.typed(pane) {
-            Some(typed) => address_field(s.look, pane, typed),
-            None => address_text(s.look, pane, &page.url),
+            Some(typed) => address_field(s.look(), pane, typed),
+            None => address_text(s.look(), pane, &page.url),
         })
         .children(ads)
-        .children(page.download().map(|download| file(s.look, pane, download)));
-    let asked = page.question().map(|asked| question(s.look, pane, asked));
+        .children(
+            page.download()
+                .map(|download| file(s.look(), pane, download)),
+        );
+    let asked = page.question().map(|asked| question(s.look(), pane, asked));
     col().w_full().child(bar).children(asked)
 }
 

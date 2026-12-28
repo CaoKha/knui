@@ -1596,6 +1596,43 @@ def notices(pointer):
     gone("kill -9")
 
 
+# Behind everything, a pane, and the red of terminals.
+THEMES = {"catppuccin-macchiato": ["1e2030", "24273a", "ed8796"], "tokyo-night": ["16161e", "1a1b26", "f7768e"], "github-light": ["f6f8fa", "ffffff", "cf222e"]}
+
+
+def themes(pointer):
+    """The theme of the settings, in the window and in terminals."""
+    config = pathlib.Path(os.environ["XDG_CONFIG_HOME"], "knui/config.toml")
+    config.parent.mkdir(parents=True)
+    folder = new_folder("colours", red="clear; printf '\\033[41m%2000s\\033[0m\\n'\n")
+    pixel = lambda x, y: bytes(picture(x, y, 1, 1).get_pixels()[:3]).hex()
+
+    def colours():
+        left, top, _, _ = window()
+        pane = left + SIDEBAR + GAP
+        return [pixel(left + 3, top + 100), pixel(pane + 300, top + 500), pixel(pane + 100, top + TOP + 28 + 60)]
+
+    app = None
+    for name in ("github-light", "tokyo-night"):
+        if app:
+            kill(app)
+        config.write_text(f'theme = "{name}"  # mine\n')
+        app = terminal(pointer, folder)
+        if name == "github-light":
+            pointer.type("sh red")
+            pointer.key(ENTER)
+        seen = soon(colours, THEMES[name])
+        screenshot(name)
+        check(f"the window and its terminal have the colours of {name}: {seen}", seen == THEMES[name])
+    kill(app)
+    config.write_text('theme = "nope"\n')
+    app = terminal(pointer, folder)
+    screenshot("unknown")
+    left, top, width, _ = window()
+    seen = pixel(left + 3, top + 100), pixel(left + width - 40, top + TOP + 12)
+    check(f"with an unknown theme it has the first one, and a line over the pane says so: {seen}", seen == ("1e2030", "1e2030"))
+
+
 def deed(pointer, space, name):
     """Picks what a right click on a space offers. That one of a worktree is a file."""
     left, top, _, _ = window()
@@ -2297,6 +2334,8 @@ def main():
         return panel(pointer, site.log)
     if SCENARIO == "spaces":
         return spaces(pointer)
+    if SCENARIO == "themes":
+        return themes(pointer)
     if SCENARIO == "worktrees":
         return worktrees(pointer)
     if SCENARIO == "removal":

@@ -233,17 +233,17 @@ pub(crate) fn panel(s: &State, cx: &Cx<State>, saved: &Saved, room: f32) -> [El;
         });
     let body = match saved.shown() {
         Some(View::Page(saved)) => page(s, saved),
-        Some(View::Pulls) => list(s.look, &s.panel, "panel-pulls", pulls),
-        Some(View::Issues) => list(s.look, &s.panel, "panel-issues", |look, lists, _| {
+        Some(View::Pulls) => list(s.look(), &s.panel, "panel-pulls", pulls),
+        Some(View::Issues) => list(s.look(), &s.panel, "panel-issues", |look, lists, _| {
             issues(look, lists)
         }),
-        Some(View::Changes) => self::changes(s.look, &s.panel),
-        None => offers(s.look),
+        Some(View::Changes) => self::changes(s.look(), &s.panel),
+        None => offers(s.look()),
     };
     let panel = col()
         .w(width)
         .h_full()
-        .border_sides([0.0, 0.0, 0.0, LINE], s.look.border)
+        .border_sides([0.0, 0.0, 0.0, LINE], s.look().border)
         .child(head(s, saved, cx.chrome_insets().trailing))
         .child(body.w_full().grow(1.0).min_h(0.0));
     [gap, panel]
@@ -257,7 +257,7 @@ fn head(s: &State, saved: &Saved, buttons: f32) -> El {
     let is_list = matches!(shown, Some(ViewId::Pulls | ViewId::Issues));
     let again = is_list.then(|| {
         let again = button(
-            s.look,
+            s.look(),
             &icons::RELOAD,
             "Read the lists again",
             |s: &mut State, tx| {
@@ -280,10 +280,10 @@ fn head(s: &State, saved: &Saved, buttons: f32) -> El {
         .center_y()
         .window_drag()
         .child(strip("views", tabs))
-        .child(menu::plus(s.look, Menu::Panel, "New page or list"))
+        .child(menu::plus(s.look(), Menu::Panel, "New page or list"))
         .child(el().grow(1.0))
         .children(again)
-        .child(toggle(s.look))
+        .child(toggle(s.look()))
 }
 
 fn tab(s: &State, view: &View, shown: bool) -> El {
@@ -292,10 +292,10 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
         let count = s.panel.lists().map(count);
         Label {
             key: tab_key(id),
-            sign: icon(sign, 12.0).color(s.look.muted),
+            sign: icon(sign, 12.0).color(s.look().muted),
             title,
             typed: None,
-            after: count.map(|count| tab_count(s.look, count)),
+            after: count.map(|count| tab_count(s.look(), count)),
         }
     };
     let label = match view {
@@ -310,17 +310,17 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
             let count = s.panel.root().and_then(|root| s.panel.changes.count(root));
             Label {
                 key: tab_key(id),
-                sign: icon(&icons::CHANGES, 12.0).color(s.look.muted),
+                sign: icon(&icons::CHANGES, 12.0).color(s.look().muted),
                 title: "Changes",
                 typed: None,
-                after: count.map(|count| tab_count(s.look, count)),
+                after: count.map(|count| tab_count(s.look(), count)),
             }
         }
         View::Pulls => list(&icons::PULL, "Pulls", |lists| lists.all_pulls),
         View::Issues => list(&icons::ISSUE, "Issues", |lists| lists.all_issues),
     };
     label.tab(
-        s.look,
+        s.look(),
         shown,
         move |s, tx| match id {
             ViewId::Page(page) => s.go(page, tx),
@@ -349,21 +349,23 @@ fn page(s: &State, saved: &Page) -> El {
     // None until the engine is told of it, a moment later.
     let page = s.web.page(shell::page(saved.id));
     let shown = page.map(|page| [page::head(s, saved.id, page), content(s, saved.id, page)]);
-    let card = card(s.look).w_full().children(shown.into_iter().flatten());
+    let card = card(s.look())
+        .w_full()
+        .children(shown.into_iter().flatten());
     col().px(GAP).pb(GAP).child(card)
 }
 
 fn content(s: &State, id: PaneId, page: &web::Page) -> El {
     if !s.web.has_engine() {
         return view::waiting(
-            s.look,
+            s.look(),
             id,
             "The web engine stopped. If it never started, its sandbox isn't set up: see the README.",
             "Start again",
         );
     }
     if page.crashed {
-        return view::waiting(s.look, id, "This page crashed.", "Reload");
+        return view::waiting(s.look(), id, "This page crashed.", "Reload");
     }
     view::focusable(el().w_full().grow(1.0), id).native_view(&page.view)
 }

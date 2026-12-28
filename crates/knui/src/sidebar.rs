@@ -165,7 +165,7 @@ pub(crate) fn mark(look: &Look, activity: Activity) -> El {
 
 /// `buttons` is the room that the window's own buttons take at the left, on desktops that have them there.
 pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
-    let look = s.look;
+    let look = s.look();
     let agents: Vec<Agent> = agents(s, layout).collect();
     let shown = layout.shown_space();
     let shown = shown.map(|space| space.shown_tab().focused());
@@ -275,12 +275,12 @@ fn line(look: &Look, key: String, height: f32, chosen: bool) -> El {
     if chosen {
         line.fill(look.raised)
     } else {
-        line.hover_fill(look.surface)
+        line.hover_fill(look.hovered())
     }
 }
 
 fn space_line(s: &State, space: &Space, chosen: bool) -> El {
-    let look = s.look;
+    let look = s.look();
     let (name, tabs) = (&space.name, space.tabs());
     let first = tabs[0].root().panes().next().map_or(0, |pane| pane.id.0);
     let focused = space.focused();
@@ -345,7 +345,7 @@ fn group_line(look: &Look, group: Group, count: usize, open: bool) -> El {
 }
 
 fn agent_line(s: &State, agent: &Agent, chosen: bool) -> El {
-    let look = s.look;
+    let look = s.look();
     let pane = agent.pane;
     let group = Group::of(agent.activity);
     let leads = chosen || matches!(group, Group::NeedsYou | Group::Done);

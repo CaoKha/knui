@@ -519,7 +519,7 @@ pub(crate) fn list(look: &Look, changes: &Changes, root: &Path) -> El {
             |s: &State, at| shown(s).map_or(Cow::Borrowed(""), |it| it.key(at)),
             |s: &State, at| {
                 shown(s)
-                    .and_then(|it| it.row(s.look, at))
+                    .and_then(|it| it.row(s.look(), at))
                     .unwrap_or_else(el)
             },
         )

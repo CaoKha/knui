@@ -18,9 +18,11 @@ mod panel;
 mod programs;
 mod reader;
 mod removal;
+mod settings;
 mod shell;
 mod sidebar;
 mod terminal;
+mod themes;
 mod under;
 mod view;
 mod web;
@@ -33,10 +35,12 @@ use std::{env, fs};
 
 use anyhow::{Context, anyhow, bail, ensure};
 use knui_wire::{Key, Keys, Shortcut};
-use rune::{App, AppSpec, ColorScheme, Ime, KeyEvent, KeyboardDispatch, Titlebar, Tx};
+use rune::{App, AppSpec, ColorScheme, Ime, KeyEvent, KeyboardDispatch, Titlebar, Tx, Waker};
 use url::Url;
 
+use settings::Settings;
 use shell::{Ask, State};
+use web::Web;
 
 /// What programs in terminals need to reach this login's display, sound and keys.
 const SESSION: [&str; 5] = [
@@ -135,6 +139,13 @@ fn main() -> anyhow::Result<()> {
         Err(TryLockError::Error(error)) => return Err(error).context("can't lock the data folder"),
     }
 
+    let settings = Settings::read(&folders.config().join("config.toml"));
+    let scheme = if settings.look().light {
+        ColorScheme::Light
+    } else {
+        ColorScheme::Dark
+    };
+
     // Built beside this program.
     let server = env::current_exe()?.with_file_name("knui-server");
     let spec = AppSpec {
@@ -144,7 +155,7 @@ fn main() -> anyhow::Result<()> {
     };
     let app = App::new(spec)
         .titlebar(Titlebar::new(view::TOP).own_frame(true))
-        .color_scheme(ColorScheme::Dark)
+        .color_scheme(scheme)
         // Else each key waits for a frame, and a key that is held down goes on after its release.
         .keyboard_dispatch(KeyboardDispatch::Immediate)
         .on_key_capture(on_key)
@@ -160,15 +171,9 @@ fn main() -> anyhow::Result<()> {
         at_window.update(move |s: &mut State, _| s.menus.bind(window));
     })
     .init(move || {
-        State::new(
-            profile,
-            downloads,
-            adblock,
-            server,
-            session,
-            asked,
-            Arc::new(move || handle.wake()),
-        )
+        let wake: Waker = Arc::new(move || handle.wake());
+        let web = Web::new(profile, downloads, adblock, wake.clone());
+        State::new(settings, web, server, session, asked, wake)
     })
     .run();
     drop(lock);

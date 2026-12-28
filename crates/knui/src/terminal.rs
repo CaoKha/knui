@@ -601,7 +601,7 @@ fn to_color(Colour([red, green, blue]): Colour) -> Color {
     Color::srgb_u8(red, green, blue)
 }
 
-fn to_rgb(color: Color) -> [u8; 3] {
+pub(crate) fn to_rgb(color: Color) -> [u8; 3] {
     // The sRGB transfer function.
     let part = |linear: f32| {
         let encoded = if linear <= 0.003_130_8 {
