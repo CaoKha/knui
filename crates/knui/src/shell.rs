@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, mem};
+use std::{env, mem, ptr};
 
 use knui_core::{
     Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View, ViewId,
@@ -892,6 +892,27 @@ impl State {
         passed || read == Ok(true)
     }
 
+    /// Follows the file of the settings. Returns whether everything has to be drawn again.
+    fn update_settings(&mut self, tx: &mut Tx) -> bool {
+        const SETTINGS: WakeKey = WakeKey::new(5);
+        let last = self.look();
+        let (changed, left) = self.settings.update();
+        tx.wake_after_key(SETTINGS, left);
+        if !ptr::eq(last, self.look()) {
+            self.repaint(tx);
+        }
+        changed
+    }
+
+    /// Hands the colours of a new theme to what doesn't ask for them each time.
+    fn repaint(&mut self, tx: &mut Tx) {
+        let look = self.look();
+        self.core.paint(Terminals::palette(look));
+        self.terminals.repaint();
+        self.close_menu();
+        tx.set_color_scheme(look.scheme());
+    }
+
     fn is_in_front(&mut self) -> bool {
         let page = self.web.a_window().filter(|_| !self.active);
         page.map_or(self.active, |page| {
@@ -1063,6 +1084,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Choice::OfPane(pane, deed)) => s.act(pane, deed, tx),
         None => {}
     }
+    changed |= s.update_settings(tx);
     changed |= s.hear_git(tx);
     s.remove_closed(tx);
     let mut changes = mem::take(&mut s.changes);

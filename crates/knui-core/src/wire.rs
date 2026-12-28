@@ -43,6 +43,8 @@ pub enum FromApp {
     Restart(PaneId),
     /// The app took the last [`ToApp::Changed`].
     Taken,
+    /// All terminals have these colours from now on.
+    Paint(Palette),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

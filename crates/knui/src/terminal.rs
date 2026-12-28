@@ -1,6 +1,7 @@
 //! The terminals on screen: what knui-server sends for them, as rows that Rune draws.
 
 use std::collections::HashMap;
+use std::mem;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,8 @@ struct View {
     columns: u16,
     rows: Vec<Rc<GridRow>>,
     caret: Option<(Place, Caret, Colour)>,
+    /// The rows and the caret have the colours of the last theme.
+    outdated: bool,
     scrolled: usize,
     history: usize,
     /// The part of a wheel step that is not sent yet.
@@ -113,6 +116,10 @@ impl Terminals {
         for (pane, view) in &mut self.views {
             if !shown.contains_key(pane) {
                 view.attached = None;
+                if mem::take(&mut view.outdated) {
+                    view.rows.clear();
+                    view.caret = None;
+                }
             }
         }
         let mut changed = false;
@@ -203,6 +210,13 @@ impl Terminals {
             view.attached = None;
         }
         self.cell = Some(cell);
+    }
+
+    /// The terminals have other colours now, and send every row again by themselves.
+    pub(crate) fn repaint(&mut self) {
+        for view in self.views.values_mut() {
+            view.outdated = true;
+        }
     }
 
     pub(crate) fn element(&self, look: &Look, pane: PaneId) -> El {
@@ -431,6 +445,7 @@ impl View {
         }
         self.columns = size.columns();
         self.caret = caret;
+        self.outdated = false;
         self.scrolled = scrolled;
         self.history = history;
     }

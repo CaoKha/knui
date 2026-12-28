@@ -1,7 +1,7 @@
 //! The colours and letters of the window, by the names that Herdr gives them.
 
-use rune::Color;
 use rune::tok::{Family, TextStyle};
+use rune::{Color, ColorScheme};
 
 /// Names of spaces, agents and panes.
 pub(crate) const NAME: TextStyle = TextStyle::new(14.0, 500.0);
@@ -123,6 +123,15 @@ pub(crate) fn contrast(one: Color, other: Color) -> f32 {
 }
 
 impl Look {
+    /// What Rune draws by itself has to fit.
+    pub(crate) fn scheme(&self) -> ColorScheme {
+        if self.light {
+            ColorScheme::Light
+        } else {
+            ColorScheme::Dark
+        }
+    }
+
     /// What lights up under the pointer.
     pub(crate) fn hovered(&self) -> Color {
         self.text.alpha(0.07)

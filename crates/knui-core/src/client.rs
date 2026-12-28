@@ -54,6 +54,7 @@ pub(crate) enum Event {
 struct Worker {
     server: PathBuf,
     session: BTreeMap<String, String>,
+    /// The newest, for the next connection too.
     palette: Palette,
     inbox: Receiver<Inbox>,
     deaf: Sender<Inbox>,
@@ -128,7 +129,7 @@ impl Outbox {
 }
 
 impl Worker {
-    fn run(self) {
+    fn run(mut self) {
         let mut pause = RETRY;
         loop {
             let end = self.connect().and_then(|(stream, reader)| {
@@ -144,8 +145,10 @@ impl Worker {
             pause = SLOWEST.min(2 * pause);
             // What still waits was asked over the old connection.
             while let Ok(waiting) = self.inbox.try_recv() {
-                if let Inbox::Quit = waiting {
-                    return;
+                match waiting {
+                    Inbox::Quit => return,
+                    Inbox::Request(FromApp::Paint(palette)) => self.palette = palette,
+                    Inbox::Request(_) | Inbox::Deaf => {}
                 }
             }
         }
@@ -189,12 +192,15 @@ impl Worker {
     }
 
     /// Returns when the app is gone, or with an error when the server is.
-    fn serve(&self, mut to: &UnixStream) -> anyhow::Result<()> {
+    fn serve(&mut self, mut to: &UnixStream) -> anyhow::Result<()> {
         loop {
             match self.inbox.recv().expect("the worker has a sender itself") {
                 Inbox::Quit => return Ok(()),
                 Inbox::Deaf => bail!("knui-server closed the connection"),
                 Inbox::Request(request) => {
+                    if let FromApp::Paint(palette) = &request {
+                        self.palette.clone_from(palette);
+                    }
                     wire::send(&mut to, &request).context("knui-server closed the connection")?;
                 }
             }

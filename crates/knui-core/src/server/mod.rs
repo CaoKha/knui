@@ -233,9 +233,7 @@ impl Server {
             Ok(Some(Hello::App { session, palette })) => {
                 // The last app can have said more before it went.
                 self.hear();
-                for entry in self.terminals.values() {
-                    entry.runner.send(Order::Paint(palette.clone()));
-                }
+                self.paint(&palette);
                 self.start = Some(Start { session, palette });
                 let terminals = self.terminals.iter();
                 let welcome = ToApp::Welcome {
@@ -255,6 +253,12 @@ impl Server {
                 self.hear();
             }
             Err(_) => {}
+        }
+    }
+
+    fn paint(&self, palette: &Palette) {
+        for entry in self.terminals.values() {
+            entry.runner.send(Order::Paint(palette.clone()));
         }
     }
 
@@ -289,6 +293,12 @@ impl Server {
                     app.changed.extend(gone);
                     let saved = saved.map_err(|error| format!("{error:#}"));
                     app.link.send(&ToApp::Saved(saved));
+                }
+                FromApp::Paint(palette) => {
+                    self.paint(&palette);
+                    if let Some(start) = &mut self.start {
+                        start.palette = palette;
+                    }
                 }
             }
         }

@@ -35,7 +35,7 @@ use std::{env, fs};
 
 use anyhow::{Context, anyhow, bail, ensure};
 use knui_wire::{Key, Keys, Shortcut};
-use rune::{App, AppSpec, ColorScheme, Ime, KeyEvent, KeyboardDispatch, Titlebar, Tx, Waker};
+use rune::{App, AppSpec, Ime, KeyEvent, KeyboardDispatch, Titlebar, Tx, Waker};
 use url::Url;
 
 use settings::Settings;
@@ -139,12 +139,7 @@ fn main() -> anyhow::Result<()> {
         Err(TryLockError::Error(error)) => return Err(error).context("can't lock the data folder"),
     }
 
-    let settings = Settings::read(&folders.config().join("config.toml"));
-    let scheme = if settings.look().light {
-        ColorScheme::Light
-    } else {
-        ColorScheme::Dark
-    };
+    let settings = Settings::read(folders.config().join("config.toml"));
 
     // Built beside this program.
     let server = env::current_exe()?.with_file_name("knui-server");
@@ -155,7 +150,7 @@ fn main() -> anyhow::Result<()> {
     };
     let app = App::new(spec)
         .titlebar(Titlebar::new(view::TOP).own_frame(true))
-        .color_scheme(scheme)
+        .color_scheme(settings.look().scheme())
         // Else each key waits for a frame, and a key that is held down goes on after its release.
         .keyboard_dispatch(KeyboardDispatch::Immediate)
         .on_key_capture(on_key)

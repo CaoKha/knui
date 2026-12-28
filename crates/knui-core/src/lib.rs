@@ -66,6 +66,11 @@ impl Core {
         }
     }
 
+    /// All terminals have these colours from now on.
+    pub fn paint(&self, palette: Palette) {
+        self.client.send(FromApp::Paint(palette));
+    }
+
     pub fn workspace(&self) -> Option<&Workspace> {
         self.workspace.as_ref()
     }

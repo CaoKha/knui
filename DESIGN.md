@@ -27,7 +27,7 @@ One window, laid out as the Herdr T4 layout of herdr-app. The work fills it: eve
 
 ## Colours
 
-There are 18 themes, 13 dark ones and 5 light ones, with the colours that Herdr gives them (`themes.rs`). Catppuccin Macchiato is the default. A theme colours the window and the terminals. Where small text or a mark is too pale, it gets darker in a light theme and lighter in a dark one, until it has a contrast of 3 on the window, a pane and a chosen line. On a tint, such as that of a new line in a diff, it can have a little less. Terminals keep the colours as they are. The window is `chrome`, a pane `surface`, a chosen line `raised` (`look.rs`). Only spaces, a few programs, terminals and these marks have a colour:
+There are 18 themes, 13 dark ones and 5 light ones, with the colours that Herdr gives them (`themes.rs`). Catppuccin Macchiato is the default. A theme colours the window and the terminals. Where small text or a mark is too pale, it gets darker in a light theme and lighter in a dark one, until it has a contrast of 3 on the window, a pane and a chosen line. On a tint, such as that of a new line in a diff, it can have a little less. Terminals keep the colours as they are. A program that chose exact colours of its own keeps those when the theme changes. The window is `chrome`, a pane `surface`, a chosen line `raised` (`look.rs`). Only spaces, a few programs, terminals and these marks have a colour:
 
 | Agent | Mark | Order |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Icons are 12 to 16, of one colour. `icons/LICENSES.md` says where they come from
 - **Ended or crashed:** what happened, in one line, and one button that starts it again.
 - **No changes:** "Nothing changed", or why it isn't known, in one line: no repository, or what `git` says. A file without lines says why: not text, or too much to show.
 - **No lists:** why, in one line: no repository, no `gh`, or what `gh` says. Lists of before stay under it. GitHub is asked again every minute, when the branch changes, and by the button, but only while a list shows and the window is in front.
-- **Settings that can't be read, or name no theme:** why, in one line over the panes. The first theme is used.
+- **Settings that can't be read, or name no theme:** why, in one line over the panes. The last theme stays, or the default one at the start.
 - **knui-server can't be reached:** one line over the panes. The panes stay, and it is tried again by itself.
 
 ## Keys

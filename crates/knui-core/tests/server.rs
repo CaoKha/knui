@@ -7,6 +7,7 @@ mod private;
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::net::Shutdown;
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, mem, thread};
 
 use app::{App, hello, is_alive, shell, view, wait_for_file, words};
-use exercise::{PATIENCE, SIZE, exercise, palette, waker};
+use exercise::{PATIENCE, SIZE, Terminal, exercise, palette, waker};
 use knui_core::wire::{self, Activity, FromApp, FromView, Hello, State, ToApp};
 use knui_core::{Colour, Core, Input, Key, Layout, News, Palette, PaneId, Size, Theme};
 
@@ -242,22 +243,34 @@ fn races(app: &mut App, server: &Server, folder: &Path) {
 
     let pane = app.open(folder, words("cat"));
     app.pid(pane);
-    let other = Palette {
+    *app = App::connect_with(coloured(1));
+    let mut terminal = view(pane, SIZE);
+    terminal.wait_for("new colours", |terminal| has_colour(terminal, 1));
+    println!("PASS: the colours are those of the newest app");
+    app.say(&FromApp::Paint(coloured(2)));
+    terminal.wait_for("next colours", |terminal| has_colour(terminal, 2));
+    let next = app.open(folder, words("cat"));
+    app.pid(next);
+    view(next, SIZE).wait_for("next colours", |terminal| has_colour(terminal, 2));
+    println!("PASS: they can change, also for the programs that start later");
+    *app = App::connect();
+    app.close(next);
+    app.close(pane);
+}
+
+fn coloured(number: u8) -> Palette {
+    Palette {
         theme: Theme {
-            foreground: [1, 2, 3],
+            foreground: [number; 3],
             ..palette().theme
         },
         ..palette()
-    };
-    *app = App::connect_with(other);
-    view(pane, SIZE).wait_for("new colours", |terminal| {
-        let runs = terminal.rows.values().flat_map(|row| &row.runs);
-        runs.into_iter()
-            .any(|run| run.ink.colour == Colour([1, 2, 3]))
-    });
-    println!("PASS: the colours are those of the newest app");
-    *app = App::connect();
-    app.close(pane);
+    }
+}
+
+fn has_colour(terminal: &Terminal, number: u8) -> bool {
+    let mut runs = terminal.rows.values().flat_map(|row| &row.runs);
+    runs.any(|run| run.ink.colour == Colour([number; 3]))
 }
 
 fn stuck(app: &mut App, server: &Server, folder: &Path) {
@@ -453,6 +466,37 @@ fn quits(layout: &Path) {
     println!("PASS: the last changes of an app that quits are saved");
 }
 
+/// The app itself, which gets other colours while there is no server.
+fn paints(server: Server, folder: &Path) {
+    let program = folder.join("knui-server");
+    symlink(env!("CARGO_BIN_EXE_knui-server"), &program).unwrap();
+    let (wake, woken) = waker();
+    let mut core = Core::start(program.clone(), BTreeMap::new(), palette(), wake);
+    let until = |core: &mut Core, is_there: &dyn Fn(&Core) -> bool| {
+        while !is_there(core) {
+            woken.recv_timeout(PATIENCE).unwrap();
+            core.update();
+        }
+    };
+    until(&mut core, &|core| core.workspace().is_some());
+    let layout = core.workspace_mut().unwrap().change();
+    let pane = layout.open_space("s".into(), "/".into(), words("cat"));
+    core.update();
+    let runs = |core: &Core| core.workspace().unwrap().is_running(pane);
+    until(&mut core, &runs);
+
+    // Now it can't start another one.
+    fs::remove_file(&program).unwrap();
+    drop(server);
+    until(&mut core, &|core| core.problem().is_some());
+    core.paint(coloured(3));
+    thread::sleep(Duration::from_secs(1));
+    symlink(env!("CARGO_BIN_EXE_knui-server"), &program).unwrap();
+    until(&mut core, &runs);
+    view(pane, SIZE).wait_for("colours", |terminal| has_colour(terminal, 3));
+    println!("PASS: a server gets the colours that changed while there was none");
+}
+
 fn main() {
     let Some(folder) = private::folder() else {
         return;
@@ -474,6 +518,7 @@ fn main() {
     races(&mut app, &server, &folder);
     stuck(&mut app, &server, &folder);
     let layout = state.join("knui/layout.json");
-    let _server = restarts(app, server, &folder, &layout);
+    let server = restarts(app, server, &folder, &layout);
     quits(&layout);
+    paints(server, &folder);
 }
