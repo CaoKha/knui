@@ -10,6 +10,7 @@ use crate::look::{HEADING, Look, NAME, PLAIN, SAID};
 use crate::menu::{self, Menu};
 use crate::page::field;
 use crate::panel::{self, panel};
+use crate::preferences;
 use crate::shell::{Part, Place, State};
 use crate::sidebar::{self, mark, most_urgent, sidebar};
 use crate::terminal::Terminals;
@@ -90,7 +91,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .as_ref()
                 .map(|asked| dialog::dialog(s.look(), asked)),
         )
-        .children(s.usage.is_open().then(|| usage::card(s.look(), &s.usage)));
+        .children(s.usage.is_open().then(|| usage::card(s.look(), &s.usage)))
+        .children(
+            s.preferences
+                .map(|section| preferences::dialog(section, &s.settings)),
+        );
     row()
         .w_full()
         .h_full()

@@ -163,9 +163,11 @@ impl State {
         panes.find_map(|pane| layout.space_of(*pane))
     }
 
-    /// Takes away what is over the window, a dialog or the card of the plans. What git does goes on.
+    /// Takes away what is over the window: a dialog, the settings or the card of the plans. What git
+    /// does goes on.
     pub(crate) fn close_dialog(&mut self, tx: &mut Tx) {
-        if self.dialog.take().is_some() | self.usage.close() {
+        let had_preferences = self.preferences.take().is_some();
+        if self.dialog.take().is_some() | self.usage.close() | had_preferences {
             self.refocus(tx);
         }
     }
@@ -567,18 +569,7 @@ pub(crate) fn dialog(look: &Look, dialog: &Dialog) -> El {
         let title = text(said).font(TITLE).color(look.text);
         title.truncate().w_full()
     };
-    let area = col()
-        .role("dialog")
-        .w(width)
-        .max_w_frac(1.0)
-        .max_h_frac(1.0)
-        .padding(16.0)
-        .gap(10.0)
-        .radius(10.0)
-        .fill(look.surface)
-        .border(LINE, look.border)
-        .shadow(8.0, 32.0, Color::srgb(0).alpha(0.4))
-        .modal_tx(true, State::close_dialog);
+    let area = area(look, width).padding(16.0).gap(10.0);
     // What takes the keys, if there is no field.
     let keys = |area: El| {
         area.key(Part::DIALOG)
@@ -668,17 +659,31 @@ pub(crate) fn dialog(look: &Look, dialog: &Dialog) -> El {
         Git::Rests | Git::Works(_) => None,
     };
     let filler = (!matches!(asks, Asks::Open(_))).then(|| row().grow(1.0));
-    row()
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .padding(16.0)
-        .center()
-        .child(
-            area.children(failed)
-                .children(filler)
-                .child(hints(look, asks, git)),
-        )
+    in_the_middle(
+        area.children(failed)
+            .children(filler)
+            .child(hints(look, asks, git)),
+    )
+}
+
+/// The box of a dialog.
+pub(crate) fn area(look: &Look, width: f32) -> El {
+    col()
+        .role("dialog")
+        .w(width)
+        .max_w_frac(1.0)
+        .max_h_frac(1.0)
+        .radius(10.0)
+        .fill(look.surface)
+        .border(LINE, look.border)
+        .shadow(8.0, 32.0, Color::srgb(0).alpha(0.4))
+        .modal_tx(true, State::close_dialog)
+}
+
+/// Where the box of a dialog is.
+pub(crate) fn in_the_middle(area: El) -> El {
+    let around = row().absolute(0.0, 0.0).w_full().h_full();
+    around.padding(16.0).center().child(area)
 }
 
 /// The worktrees that fit, and what each of them is.

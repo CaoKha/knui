@@ -1720,14 +1720,19 @@ def notices(pointer):
     gone("kill -9")
 
 
-def pick_theme(pointer, number, name=None):
-    """Picks a line from the menu over the gear. After the 13 dark ones is a line."""
-    left, top, _, height = window()
+def open_settings(pointer):
+    """Opens the dialog with the gear. Returns where it begins on screen."""
+    left, top, width, height = window()
     click_at(pointer, left + 8 + 12, top + height - 20)
-    if name:
-        screenshot(name)
-    menu = top + height - 20 - 12 - 4 - (18 * 28 + 9 + 10)
-    click_at(pointer, left + 8 + 100, menu + 5 + 28 * number + 9 * (number > 12) + 14)
+    return left + (width - 800) // 2, top + (height - 600) // 2
+
+
+def pick_theme(pointer, dialog, number):
+    """Presses a theme in the open dialog. There are four in a row, and the 13 dark ones come first."""
+    group, at = (1, number - 13) if number > 12 else (0, number)
+    x, y = dialog
+    row = y + 20 + 24 + (at // 4) * 73 + group * (4 * 73 + 38)
+    click_at(pointer, x + 160 + 20 + 148 * (at % 4) + 70, row + 25)
 
 
 # Behind everything, a pane, and the red of terminals.
@@ -1862,8 +1867,9 @@ def themes(pointer):
 
     def colours():
         left, top, _, _ = window()
-        pane = left + SIDEBAR + GAP
-        return [pixel(left + 3, top + 100), pixel(pane + 300, top + 500), pixel(pane + 100, top + TOP + 28 + 60)]
+        # At the right of the settings, which cover the middle.
+        pane = left + SIDEBAR + GAP + 950
+        return [pixel(left + 3, top + 100), pixel(pane, top + 500), pixel(pane, top + TOP + 28 + 60)]
 
     app = terminal(pointer, folder)
     pointer.type("sh red")
@@ -1873,44 +1879,59 @@ def themes(pointer):
     # GNOME makes the virtual mouse when it is first used, which loses a first press.
     pointer.move(1900, 990)
     time.sleep(1)
-    pick_theme(pointer, 14, "menu")
+    dialog = open_settings(pointer)
+    # Between the sections and the edge, where nothing else is.
+    in_dialog = lambda: pixel(dialog[0] + 80, dialog[1] + 400)
+    screenshot("settings")
+    check(f"the gear opens the settings: {in_dialog()}", in_dialog() == "24273a")
+    pick_theme(pointer, dialog, 14)
     seen = soon(colours, THEMES["github-light"])
     screenshot("picked")
-    check(f"the gear's menu changes the window and the terminal that runs: {seen}", seen == THEMES["github-light"])
+    check(f"a theme there changes the window and the terminal that runs: {seen}", seen == THEMES["github-light"])
     check(f"and it is saved: {config.read_text()}", config.read_text() == 'theme = "github-light"\n')
+    check(f"while the dialog stays: {in_dialog()}", in_dialog() == "ffffff")
+    pointer.key(ESCAPE)
+    pointer.type("touch escaped")
+    pointer.key(ENTER)
+    check("Escape closes it and gives the keys back", soon((folder / "escaped").exists, True))
     kill(app)
     app = terminal(pointer, folder)
     seen = soon(colours, THEMES["github-light"])
     check(f"it is still there after a restart: {seen}", seen == THEMES["github-light"])
-    left, top, _, height = window()
-    click_at(pointer, left + 8 + 12, top + height - 20)
-    in_menu = lambda: pixel(left + 220, top + height - 200)
-    was = in_menu()
+    dialog = open_settings(pointer)
+    was = in_dialog()
     config.write_text('theme = "tokyo-night"  # mine\n')
     seen = soon(colours, THEMES["tokyo-night"])
     screenshot("edited")
     check(f"an edited file changes them too: {seen}", seen == THEMES["tokyo-night"])
-    seen = was, soon(in_menu, "16161e")
-    check(f"and closes the menu, which has the last colours: {seen}", seen == ("ffffff", "16161e"))
+    seen = was, soon(in_dialog, "1a1b26")
+    check(f"and the open dialog: {seen}", seen == ("ffffff", "1a1b26"))
     # It runs since the last theme.
     was = programs()
-    pick_theme(pointer, 14)
+    pick_theme(pointer, dialog, 14)
     seen = soon(colours, THEMES["github-light"])
     check(f"a pick keeps the comments and the programs: {config.read_text()}", seen == THEMES["github-light"] and config.read_text() == 'theme = "github-light"  # mine\n' and programs() == was)
-    # The last one is over the first.
-    left, top, _, height = window()
-    click_at(pointer, left + 8 + 12, top + height - 20)
-    for key in (0xFF54, 0xFF52, ENTER):
-        pointer.key(key)
+    RIGHT = 0xFF53
+    said = []
+    # Also over the end, to the first one.
+    for name in ("gruvbox-light", "rose-pine-dawn", "solarized-light", "catppuccin-macchiato"):
+        pointer.key(RIGHT)
+        said.append(soon(config.read_text, f'theme = "{name}"  # mine\n') == f'theme = "{name}"  # mine\n')
+    pointer.key(UP)
     seen = soon(config.read_text, 'theme = "solarized-light"  # mine\n')
-    check(f"the arrows and Enter pick one too: {seen}", "solarized-light" in seen)
+    check(f"the arrows take the next one and the one before: {said}, {seen}", all(said) and "solarized-light" in seen)
     config.chmod(0o400)
-    pick_theme(pointer, 14)
+    pick_theme(pointer, dialog, 14)
     seen = soon(colours, THEMES["github-light"])
     settled(0.5)
     screenshot("not saved")
     config.chmod(0o600)
     check(f"what can't be saved still counts: {seen}", seen == THEMES["github-light"] and "solarized-light" in config.read_text())
+    # Beside the dialog.
+    click_at(pointer, dialog[0] + 800 + 100, dialog[1] + 300)
+    pointer.type("touch pressed")
+    pointer.key(ENTER)
+    check("a press elsewhere closes it too", soon((folder / "pressed").exists, True))
     config.write_text('theme = "nope"\n')
     bar = lambda: pixel(right_side() - 40, window()[1] + TOP + 12)
     seen = soon(bar, "f6f8fa"), colours()[0]
@@ -1922,6 +1943,23 @@ def themes(pointer):
     left, top, width, _ = window()
     seen = pixel(left + 3, top + 100), pixel(left + width - 40, top + TOP + 12)
     check(f"with an unknown theme it has the first one, and a line over the pane says so: {seen}", seen == ("1e2030", "1e2030"))
+    # The panel, which leaves the dialog less room.
+    pointer.key(CTRL, SHIFT, ord("g"))
+    settled(1)
+    open_settings(pointer)
+    screenshot("beside the panel")
+    pointer.key(RIGHT)
+    seen = soon(config.read_text, 'theme = "catppuccin-mocha"\n')
+    check(f"beside the panel the arrows work too: {seen}", "catppuccin-mocha" in seen)
+    pointer.key(ESCAPE)
+    pointer.type("exit")
+    pointer.key(ENTER)
+    settled(2)
+    open_settings(pointer)
+    screenshot("no space")
+    pointer.key(RIGHT)
+    seen = soon(config.read_text, 'theme = "catppuccin-frappe"\n')
+    check(f"and without a space: {seen}", "catppuccin-frappe" in seen)
 
 
 def deed(pointer, space, name, held=0):

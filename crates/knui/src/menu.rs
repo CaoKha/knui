@@ -16,7 +16,6 @@ use crate::icons;
 use crate::look::{Look, PLAIN, SMALL};
 use crate::programs::{self, Agent};
 use crate::shell::{Place, State};
-use crate::themes::{THEMES, Theme};
 use crate::view::{LINE, button};
 use crate::web::PageMenu;
 
@@ -145,35 +144,18 @@ impl Pick {
 
 /// The + that opens a menu.
 pub(crate) fn plus(look: &Look, menu: Menu, label: &str) -> El {
-    let toggle = move |s: &mut State, button, scale| s.toggle_menu(menu, button, scale);
-    opener(look, &icons::PLUS, label, menu.key(), toggle)
-}
-
-/// The gear that opens the menu of the themes.
-pub(crate) fn gear(look: &Look) -> El {
-    let toggle = |s: &mut State, button, scale| s.toggle_themes(button, scale);
-    opener(look, &icons::SETTINGS, "Choose a theme", "themes", toggle)
-}
-
-/// A button that calls `toggle` with its place and the scale of the window.
-fn opener(
-    look: &Look,
-    icon: &'static Icon,
-    label: &str,
-    key: &'static str,
-    toggle: impl Fn(&mut State, [f32; 4], f32) + Copy + 'static,
-) -> El {
+    let key = menu.key();
     let press = move |_: &mut State, tx: &mut Tx| {
         // Rune does not tell the scale to what reads the layout.
         let scale = tx.scale();
         tx.read_layout(key, move |s: &mut State, button, tx| {
             if let Some(button) = button {
-                toggle(s, button, scale);
+                s.toggle_menu(menu, button, scale);
             }
             tx.request_poll();
         });
     };
-    button(look, icon, label, press).key(key)
+    button(look, &icons::PLUS, label, press).key(key)
 }
 
 /// The menu that is open, if any.
@@ -195,8 +177,6 @@ pub(crate) enum Offer {
     OfPage(QuestionId, Vec<Option<i32>>),
     /// For a pane, or for its tab or space. None is a line between two.
     OfPane(PaneId, Vec<Option<Deed>>),
-    /// The same.
-    Themes(Vec<Option<&'static Theme>>),
     /// None is a line, or that there is no agent.
     OfCode(Selected, Vec<Option<CodeDeed>>),
 }
@@ -206,7 +186,6 @@ pub(crate) enum Choice {
     /// None if the menu closed without one.
     OfPage(QuestionId, Option<i32>),
     OfPane(PaneId, Deed),
-    Theme(&'static Theme),
     Copy(String),
     Send(PaneId, String),
 }
@@ -221,7 +200,6 @@ impl Offer {
                 Some(Choice::OfPage(question, chosen))
             }
             Self::OfPane(pane, deeds) => Some(Choice::OfPane(pane, (*deeds.get(row?)?)?)),
-            Self::Themes(themes) => Some(Choice::Theme((*themes.get(row?)?)?)),
             Self::OfCode(selected, deeds) => Some(match (*deeds.get(row?)?)? {
                 CodeDeed::Copy => Choice::Copy(selected.code),
                 CodeDeed::Send(pane) => Choice::Send(pane, selected.excerpt),
@@ -317,28 +295,6 @@ impl Menus {
         self.open(look, Offer::OfCode(selected, deeds), rows, place, scale);
     }
 
-    /// Opens the menu of the themes over its button, the dark ones first.
-    pub(crate) fn open_themes(
-        &mut self,
-        chosen: &'static Theme,
-        [x, y, width, height]: [f32; 4],
-        scale: f32,
-    ) {
-        let button = PopupAnchorRect::new(x, y, width, height);
-        let place = |size| above(button, size);
-        let of = |light| THEMES.iter().filter(move |theme| theme.look.light == light);
-        let themes: Vec<_> = of(false)
-            .map(Some)
-            .chain([None])
-            .chain(of(true).map(Some))
-            .collect();
-        let row = |theme: &Option<&Theme>| {
-            theme.map_or(Row::Separator, |theme| Row::of_theme(theme, chosen))
-        };
-        let rows = themes.iter().map(row).collect();
-        self.open(&chosen.look, Offer::Themes(themes), rows, place, scale);
-    }
-
     /// `scale` is that of the window.
     fn open(
         &mut self,
@@ -389,7 +345,7 @@ impl Menus {
     pub(crate) fn question(&self) -> Option<QuestionId> {
         match self.open.as_ref()?.menu {
             Offer::OfPage(question, _) => Some(question),
-            Offer::New(..) | Offer::OfPane(..) | Offer::Themes(_) | Offer::OfCode(..) => None,
+            Offer::New(..) | Offer::OfPane(..) | Offer::OfCode(..) => None,
         }
     }
 
@@ -432,8 +388,6 @@ enum Row {
         usable: bool,
         /// Whether it deletes something.
         deletes: bool,
-        /// Whether it is so already.
-        chosen: bool,
     },
 }
 
@@ -445,7 +399,6 @@ impl Row {
             keys: None,
             usable,
             deletes: false,
-            chosen: false,
         }
     }
 
@@ -456,18 +409,6 @@ impl Row {
             keys: pick.keys(),
             usable: true,
             deletes: false,
-            chosen: false,
-        }
-    }
-
-    fn of_theme(theme: &Theme, chosen: &Theme) -> Self {
-        Self::Choice {
-            icon: None,
-            name: theme.title.to_owned(),
-            keys: None,
-            usable: true,
-            deletes: false,
-            chosen: theme.name == chosen.name,
         }
     }
 
@@ -478,7 +419,6 @@ impl Row {
             keys: None,
             usable: true,
             deletes: matches!(deed, Deed::RemoveWorktree),
-            chosen: false,
         }
     }
 
@@ -500,12 +440,6 @@ impl Row {
     fn is_usable(&self) -> bool {
         matches!(self, Self::Choice { usable: true, .. })
     }
-}
-
-/// Over a button. Without room it is lower, but never covers the button: a second click there closes it.
-fn above(button: PopupAnchorRect, size: (f32, f32)) -> PopupPlacement {
-    let above = PopupPlacement::above(button, size, EDGE);
-    above.slide_y(false).resize_y(true)
 }
 
 /// What a menu's window knows.
@@ -597,7 +531,6 @@ fn line(look: &Look, at: usize, shown: &Row, lit: bool) -> El {
         keys,
         usable,
         deletes,
-        chosen,
     } = shown
     else {
         let line = el().w_full().h(LINE).fill(look.on());
@@ -622,8 +555,7 @@ fn line(look: &Look, at: usize, shown: &Row, lit: bool) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .children(keys.map(|(_, keys)| text(keys).font(SMALL).color(look.dim)))
-        .children(chosen.then(|| sign(look, (&icons::CHECK, None), 14.0).label("Chosen")));
+        .children(keys.map(|(_, keys)| text(keys).font(SMALL).color(look.dim)));
     if !usable {
         return line.opacity(0.4);
     }
@@ -641,20 +573,4 @@ fn line(look: &Look, at: usize, shown: &Row, lit: bool) -> El {
 
 pub(crate) fn sign(look: &Look, (sign, colour): Sign, size: f32) -> El {
     icon(sign, size).color(colour.unwrap_or(look.muted))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_menu_over_its_button_never_covers_it() {
-        let button = PopupAnchorRect::new(8.0, 480.0, 24.0, 24.0);
-        for height in [508.0, 700.0, 1080.0] {
-            let screen = PopupAnchorRect::new(0.0, 0.0, 960.0, height);
-            let place = above(button, (220.0, 523.0)).resolve_in_bounds(screen, 2.0);
-            let is_over = place.rect().bottom() <= button.y();
-            assert!(is_over || place.rect().y() >= button.bottom(), "{height}");
-        }
-    }
 }

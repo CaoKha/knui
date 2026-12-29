@@ -42,7 +42,7 @@ sed "s|^Exec=.*|Exec=$PWD/target/release/knui|" packaging/knui.desktop > ~/.loca
 
 A right click on a space makes a git worktree in `~/.knui/worktrees/<repository>/<branch>`. A new branch starts from the commit that the space is on. The same menu opens the other worktrees of the repository, and removes one after it has named what would be lost.
 
-The gear at the bottom left chooses a theme. The settings are in `~/.config/knui/config.toml`, and count as soon as the file is saved:
+The gear at the bottom left opens the settings, where Look has the themes. The settings are in `~/.config/knui/config.toml`, and count as soon as the file is saved:
 
 ```toml
 theme = "tokyo-night"

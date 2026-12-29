@@ -35,6 +35,7 @@ icons! {
     NODE "node"
     NVIM "nvim"
     OPENCODE "opencode"
+    PALETTE "palette"
     PANEL_LEFT "panel-left"
     PANEL_RIGHT "panel-right"
     PI "pi"

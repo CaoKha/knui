@@ -25,9 +25,11 @@ use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New, Selected, Sign,
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
+use crate::preferences::Section;
 use crate::settings::Settings;
 use crate::sidebar::{self, Nest, Sidebar};
 use crate::terminal::Terminals;
+use crate::themes::Theme;
 use crate::usage::Usage;
 use crate::view;
 use crate::web::{Asked, Change, Files, Page, PageMenu, Web, selected};
@@ -50,6 +52,8 @@ pub(crate) struct State {
     pub(crate) removals: Vec<Closing>,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) usage: Usage,
+    /// What the dialog of the settings shows, if it is open.
+    pub(crate) preferences: Option<Section>,
     /// What went wrong while no dialog could say so.
     pub(crate) failures: Vec<(Ticket, String)>,
     notices: Notices,
@@ -89,14 +93,14 @@ pub(crate) enum Ask {
 }
 
 #[derive(Clone, Copy)]
-enum Way {
+pub(crate) enum Way {
     Next,
     Previous,
 }
 
 impl Way {
     /// The position after or before `at` in a ring of `count`.
-    fn from(self, at: usize, count: usize) -> usize {
+    pub(crate) fn from(self, at: usize, count: usize) -> usize {
         match self {
             Self::Next => (at + 1) % count,
             Self::Previous => (at + count - 1) % count,
@@ -115,6 +119,8 @@ pub(crate) enum Part {
     Dialog,
     /// The card over the sidebar.
     Usage,
+    /// The dialog of the settings.
+    Preferences,
     /// What takes the answer to a question of the page.
     Answer(QuestionId),
 }
@@ -123,6 +129,7 @@ impl Part {
     /// There is one dialog at a time.
     pub(crate) const DIALOG: &str = "dialog";
     pub(crate) const USAGE: &str = "usage";
+    pub(crate) const PREFERENCES: &str = "preferences";
 
     /// The key of its element.
     pub(crate) fn key(self, pane: PaneId) -> String {
@@ -131,6 +138,7 @@ impl Part {
             Self::Typed => format!("typed-{}", pane.0),
             Self::Dialog => Self::DIALOG.to_owned(),
             Self::Usage => Self::USAGE.to_owned(),
+            Self::Preferences => Self::PREFERENCES.to_owned(),
             Self::Answer(id) => format!("answer-{}-{}", pane.0, id.0),
         }
     }
@@ -167,6 +175,7 @@ impl State {
             removals: Vec::new(),
             dialog: None,
             usage: Usage::new(wake.clone()),
+            preferences: None,
             failures: Vec::new(),
             notices: Notices::new(),
             next_menu: None,
@@ -680,7 +689,7 @@ impl State {
                 if self.menus.question().is_some() {
                     self.close_menu();
                 }
-                if self.dialog.is_some() || self.usage.is_open() {
+                if self.dialog.is_some() || self.usage.is_open() || self.preferences.is_some() {
                     self.close_dialog(tx);
                     self.change(tx, |layout| layout.focus(pane(page)));
                 }
@@ -703,13 +712,6 @@ impl State {
         let closed = self.close_menu();
         if !matches!(closed, Some(Offer::New(closed, _)) if closed == menu) {
             self.menus.open_under(self.look(), menu, button, scale);
-        }
-    }
-
-    /// Offers the themes over their button, or closes them if they are offered already.
-    pub(crate) fn toggle_themes(&mut self, button: [f32; 4], scale: f32) {
-        if !matches!(self.close_menu(), Some(Offer::Themes(_))) {
-            self.menus.open_themes(self.settings.theme(), button, scale);
         }
     }
 
@@ -856,6 +858,9 @@ impl State {
         if self.usage.is_open() {
             return Some((pane, Part::Usage));
         }
+        if self.preferences.is_some() {
+            return Some((pane, Part::Preferences));
+        }
         let question = self.web.page(page(pane)).and_then(Page::question);
         let part = match question.filter(|asked| asked.is_dialog()) {
             _ if self.typed(pane).is_some() => Part::Typed,
@@ -991,6 +996,19 @@ impl State {
         self.end_typed(tx);
         self.usage.open();
         self.refocus(tx);
+    }
+
+    /// Shows the settings.
+    pub(crate) fn open_preferences(&mut self, tx: &mut Tx) {
+        self.end_typed(tx);
+        self.preferences = Some(Section::Look);
+        self.refocus(tx);
+    }
+
+    /// Uses a theme from now on.
+    pub(crate) fn choose_theme(&mut self, theme: &'static Theme, tx: &mut Tx) {
+        self.settings.choose(theme);
+        self.repaint(tx);
     }
 
     /// Returns whether the card of the plans has to be drawn again.
@@ -1193,11 +1211,6 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
         Some(Choice::Send(pane, excerpt)) => {
             s.send_code(pane, excerpt, tx);
-            changed = true;
-        }
-        Some(Choice::Theme(theme)) => {
-            s.settings.choose(theme);
-            s.repaint(tx);
             changed = true;
         }
         None => {}

@@ -16,6 +16,7 @@ mod menu;
 mod notices;
 mod page;
 mod panel;
+mod preferences;
 mod programs;
 mod reader;
 mod removal;

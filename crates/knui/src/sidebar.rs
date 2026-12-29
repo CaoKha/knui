@@ -10,7 +10,7 @@ use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use crate::checkouts::{Checkout, Checkouts};
 use crate::icons;
 use crate::look::{BADGE, HEADING, LETTER, Look, NAME, PLAIN, SMALL};
-use crate::menu;
+use crate::preferences;
 use crate::shell::{Place, State};
 use crate::usage;
 use crate::view::{LINE, TOP, button, name_field};
@@ -277,7 +277,7 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         .px(8.0)
         .center_y()
         .gap(4.0)
-        .child(menu::gear(look))
+        .child(preferences::gear(look))
         .child(usage::gauge(look));
     col()
         .w(WIDTH)
