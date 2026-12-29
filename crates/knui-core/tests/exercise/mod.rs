@@ -199,7 +199,7 @@ pub fn exercise(folder: &Path, mut attach: impl FnMut(Size) -> Terminal) -> Term
     });
     println!("PASS: Ctrl+C ends a flood after {:.1?}", pressed.elapsed());
 
-    terminal.run("vi -u NONE -c 'set nocp nu' file");
+    terminal.run("vi -u NONE -c 'set nocp nu nuw=8 ru' file");
     terminal.shows("      1");
     terminal
         .attached
