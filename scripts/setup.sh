@@ -41,7 +41,7 @@ get_tool ninja ninja-1.13.2.data/scripts/ninja \
   6e/53/ebfed7b689c338dd8ebeec9c0730c8d56821292f14e2536e5f3ef1a05744/ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl \
   65a24341b5ac09fcadcc37082660be40a94174e51a937fabf6e2cae26225fa2c
 
-grep -A1 '^name = "cef-dll-sys"$' "$K/Cargo.lock" | grep -q "+$CEF\"" ||
+grep -q "+$CEF\"" < <(grep -A1 '^name = "cef-dll-sys"$' "$K/Cargo.lock") ||
   { echo "Cargo.lock's cef-dll-sys isn't made for CEF $CEF. Change the pins in this script with it." >&2; exit 1; }
 cef=$CEF_PATH/$CEF/cef_linux_x86_64
 # cef-dll-sys puts an official build here when cargo runs before this script.

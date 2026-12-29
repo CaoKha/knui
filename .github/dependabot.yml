@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      compatible:
+        update-types: [minor, patch]
+    ignore:
+      # Changes together with the pins in scripts/setup.sh.
+      - dependency-name: cef
+      # Its patched dependencies in Cargo.toml have to stay at the same commit.
+      - dependency-name: "rune*"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
