@@ -38,6 +38,8 @@ pub(crate) struct Look {
     pub(crate) surface: Color,
     /// A chosen line.
     pub(crate) raised: Color,
+    /// A menu, which has to stand out from a pane.
+    pub(crate) menu: Color,
     pub(crate) border: Color,
     pub(crate) text: Color,
     pub(crate) muted: Color,
@@ -87,12 +89,19 @@ impl From<Palette> for Look {
         } else {
             raised
         };
+        // On light panes the lightest colour stands out already.
+        let menu = if palette.light {
+            surface
+        } else {
+            surface.mix(raised, 0.5)
+        };
         let readable = |colour| readable(colour, palette.light, [chrome, surface, raised]);
         Self {
             light: palette.light,
             chrome,
             surface,
             raised,
+            menu,
             border: raised,
             text,
             muted: readable(muted),
