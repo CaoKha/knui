@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-dirs = "6"
+dirs = "7"
 knui-terminal.workspace = true
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "stdio", "termios"] }

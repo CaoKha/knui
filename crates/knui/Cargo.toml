@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-dirs = "6"
+dirs = "7"
 knui-core.workspace = true
 knui-wire.workspace = true
 rune.workspace = true
