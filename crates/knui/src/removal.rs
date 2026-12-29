@@ -7,8 +7,8 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process;
 
-use crate::git::Problem;
-use crate::worktree::{list, run, run_for};
+use crate::git::{self, Problem};
+use crate::worktree::{PATIENCE, list, said};
 
 /// If git is stopped halfway, it no longer knows a folder that still has files.
 const FOREVER: &str = "0";
@@ -17,6 +17,9 @@ const UNFINISHED: [&str; 3] = ["rebase-merge", "rebase-apply", "MERGE_AUTOSTASH"
 
 /// How git marks one in the list of its files.
 const SUBMODULE: &str = " 160000 ";
+/// Else git runs what a submodule names, when it looks for changes there.
+const UNCHANGED: &str = "--ignore-submodules=dirty";
+const LIST: [&str; 4] = ["ls-files", "-v", "--stage", "-z"];
 
 /// A worktree that can be removed.
 #[derive(Debug)]
@@ -96,7 +99,7 @@ impl Removal {
             let mount = mount.display();
             return no(&format!("{mount} is mounted, and its files would go too."));
         }
-        let head = run(&root, &["rev-parse", "--quiet", "--verify", "HEAD"])?;
+        let head = ask(&root, &["rev-parse", "--quiet", "--verify", "HEAD"])?;
         let has_commit = !head.is_empty();
         let loss = Loss::of(&root, &git, has_commit)?;
         Ok(Self {
@@ -128,7 +131,9 @@ impl Removal {
         }
         let folder = root.to_string_lossy();
         args.push(&folder);
-        let Err(why) = run_for(FOREVER, &self.common, &args) else {
+        // git looks at the files once more by itself.
+        let git = git::guarded(FOREVER, &root);
+        let Err(why) = git.and_then(|git| said(git, &self.common, &args)) else {
             return Removed::All;
         };
         drop(folder);
@@ -157,17 +162,13 @@ impl Loss {
             }
         }
         let args = [
-            "--no-optional-locks",
-            // A program that tells git what changed can be wrong.
-            "-c",
-            "core.fsmonitor=false",
             "status",
             "--porcelain",
             "-z",
             "--no-renames",
             "--untracked-files=all",
             "--ignored=matching",
-            "--ignore-submodules=none",
+            UNCHANGED,
         ];
         for line in names(root, &args)?.split_terminator('\0') {
             match line.split_at_checked(3) {
@@ -176,20 +177,24 @@ impl Loss {
                 None => {}
             }
         }
-        for line in names(root, &["ls-files", "-v", "--stage", "-z"])?.split_terminator('\0') {
+        for line in names(root, &LIST)?.split_terminator('\0') {
             let Some((about, name)) = line.split_once('\t') else {
                 continue;
             };
             let file = root.join(name);
             let is_only_here = if about.contains(SUBMODULE) {
                 // git doesn't look into it before it has a repository.
-                !file.join(".git").exists() && has_files(&file)
+                match file.join(".git").exists() {
+                    true => is_changed(&file)?,
+                    false => has_files(&file),
+                }
             } else {
                 // The user can have told git to not look at some. These can have changed.
                 about.starts_with(|mark: char| mark == 'S' || mark.is_lowercase())
                     && file.symlink_metadata().is_ok()
             };
-            if is_only_here {
+            // It can also have another commit, which git said above.
+            if is_only_here && !loss.files.iter().any(|known| known == name) {
                 loss.files.push(name.to_owned());
             }
         }
@@ -203,7 +208,7 @@ impl Loss {
                 "--remotes",
                 "--tags",
             ];
-            let commits = run(root, &args)?;
+            let commits = ask(root, &args)?;
             loss.commits = commits.lines().map(str::to_owned).collect();
         }
         // A folder that git ignores is often made again, a file such as `.env` is not.
@@ -238,13 +243,40 @@ impl Loss {
 
 /// What git says, if all names in it are text. Else some would not be found, or look the same.
 fn names(root: &Path, args: &[&str]) -> Result<String, Problem> {
-    let said = run(root, args)?;
+    let said = ask(root, args)?;
     match said.contains(char::REPLACEMENT_CHARACTER) {
         true => Err(Problem::Said(
             "The name of a file in it is not text.".into(),
         )),
         false => Ok(said),
     }
+}
+
+fn ask(root: &Path, args: &[&str]) -> Result<String, Problem> {
+    said(git::guarded(PATIENCE, root)?, root, args)
+}
+
+/// Whether a submodule has something that is not committed, also in those in it.
+fn is_changed(module: &Path) -> Result<bool, Problem> {
+    let status = [
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        UNCHANGED,
+    ];
+    if !ask(module, &status)?.is_empty() {
+        return Ok(true);
+    }
+    for line in names(module, &LIST)?.split_terminator('\0') {
+        if let Some((about, name)) = line.split_once('\t')
+            && about.contains(SUBMODULE)
+            && module.join(name).join(".git").exists()
+            && is_changed(&module.join(name))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The folders in this one that are repositories.
@@ -369,8 +401,10 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
+    use std::time::SystemTime;
 
     use super::*;
+    use crate::worktree::run;
     use crate::worktree::tests::Place;
 
     /// A repository with a worktree `a` that has a file `kept`.
@@ -485,7 +519,15 @@ mod tests {
         ];
         git(&[&add[..], &[from, "lib"]].concat());
         git(&["commit", "-q", "-m", "a submodule"]);
-        assert_eq!(look(&root).loss.repositories, ["lib"]);
+        let removal = look(&root);
+        assert_eq!(removal.loss.repositories, ["lib"]);
+        assert!(removal.loss.files.is_empty());
+
+        // The user has not heard of this.
+        write(&root, &["lib/new"]);
+        assert_eq!(look(&root).loss.files, ["lib"]);
+        assert!(matches!(removal.remove(), Removed::LosesMore(_)));
+        fs::remove_file(root.join("lib/new")).unwrap();
 
         // Its commits are still there when its folder is empty.
         git(&["submodule", "--quiet", "deinit", "-f", "lib"]);
@@ -501,6 +543,58 @@ mod tests {
         assert_eq!(look(&other).loss, Loss::default());
         write(&other, &["lib/new"]);
         assert_eq!(look(&other).loss.files, ["lib"]);
+    }
+
+    #[test]
+    fn removing_runs_no_program_of_the_repository() {
+        let (place, root) = place("safe");
+        let (program, ran) = place.program();
+        let git = |folder: &Path, args: &[&str]| run(folder, args).unwrap();
+        let from = place.main().join(".git");
+        let from = from.to_str().unwrap();
+        let from = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            from,
+            "lib",
+        ];
+        git(&root, &from);
+        git(&root, &["commit", "-q", "-m", "a submodule"]);
+        let other = PathBuf::from(place.add("b").unwrap());
+        // So that git looks at what is in the file.
+        let touch = |root: &Path| {
+            let file = fs::File::options().append(true).open(root.join("kept"));
+            file.unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        };
+        for (repository, filter) in [(&root, "x=y"), (&root.join("lib"), "z")] {
+            let folder = git(
+                repository,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            );
+            let folder = Path::new(folder.trim());
+            fs::create_dir_all(folder.join("info")).unwrap();
+            let attributes = format!("kept filter={filter}\n");
+            fs::write(folder.join("info/attributes"), attributes).unwrap();
+            let clean = format!("filter.{filter}.clean");
+            git(repository, &["config", &clean, &program]);
+            git(repository, &["config", "core.fsmonitor", &program]);
+            let hook = folder.join("hooks/post-index-change");
+            fs::create_dir_all(folder.join("hooks")).unwrap();
+            fs::copy(&program, hook).unwrap();
+            touch(repository);
+        }
+        touch(&other);
+        for (root, repositories) in [(&root, &["lib"][..]), (&other, &[])] {
+            let removal = look(root);
+            assert_eq!(removal.loss.repositories, repositories);
+            assert!(removal.loss.files.is_empty());
+            assert!(!ran.exists(), "a look at {root:?} ran it");
+            assert!(matches!(removal.remove(), Removed::All));
+            assert!(!ran.exists(), "removing {root:?} ran it");
+        }
     }
 
     #[test]

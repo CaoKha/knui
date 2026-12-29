@@ -406,21 +406,34 @@ impl<'a> Git<'a> {
     /// What git writes, and whether it found what it was asked for.
     fn run(&self, args: &[&str], paths: &[&OsStr]) -> Result<(Vec<u8>, bool), Problem> {
         let mut git = command(PATIENCE);
-        git.args(["--no-optional-locks", "--literal-pathspecs"])
+        git.arg("--literal-pathspecs")
             .args(args)
             .args(paths)
             .current_dir(self.root)
-            // It would load what a partial clone left out.
-            .env("GIT_NO_LAZY_FETCH", "1")
             // It would win over the number of lines that is asked for.
-            .env_remove("GIT_DIFF_OPTS")
+            .env_remove("GIT_DIFF_OPTS");
+        self.guard(&mut git);
+        output(git)
+    }
+
+    fn guard(&self, git: &mut Command) {
+        // It would write the index, and then run a hook.
+        git.env("GIT_OPTIONAL_LOCKS", "0")
+            // It would load what a partial clone left out, with a program that the repository can name.
+            .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_CONFIG_COUNT", self.settings.len().to_string());
         for (at, (name, value)) in self.settings.iter().enumerate() {
             git.env(format!("GIT_CONFIG_KEY_{at}"), name);
             git.env(format!("GIT_CONFIG_VALUE_{at}"), value);
         }
-        output(git)
     }
+}
+
+/// The user's own git, which only looks at the repository around `root`, and runs no program that this names.
+pub(crate) fn guarded(patience: &str, root: &Path) -> Result<Command, Problem> {
+    let mut git = command(patience);
+    Git::new(root)?.guard(&mut git);
+    Ok(git)
 }
 
 /// The user's own git, which may take so many seconds.

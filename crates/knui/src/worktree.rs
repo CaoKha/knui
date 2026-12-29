@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, thread};
@@ -14,7 +15,7 @@ use crate::git::{self, Problem};
 use crate::removal::{Removal, Removed};
 
 /// How many seconds git may take, as it can fetch large files.
-const PATIENCE: &str = "600";
+pub(crate) const PATIENCE: &str = "600";
 /// Where new ones go, in the home folder.
 const FOLDER: &str = ".knui/worktrees";
 
@@ -267,9 +268,12 @@ fn commit_times<'a>(
 ) -> HashMap<String, SystemTime> {
     // Before its first commit, a worktree has only zeros.
     let commits = commits.filter(|commit| commit.contains(|digit| digit != '0'));
-    let args = ["log", "--no-walk", "--format=%H %ct"].into_iter();
+    // The repository can name the program that looks at a signature.
+    let args = ["log", "--no-walk", "--no-show-signature", "--format=%H %ct"].into_iter();
     let args: Vec<_> = args.chain(commits).collect();
-    let said = run(beside, &args).unwrap_or_default();
+    let git = git::guarded(PATIENCE, beside);
+    let said = git.and_then(|git| said(git, beside, &args));
+    let said = said.unwrap_or_default();
     let times = said.lines().filter_map(|line| {
         let (commit, seconds) = line.split_once(' ')?;
         let since = Duration::from_secs(seconds.parse().ok()?);
@@ -321,11 +325,11 @@ pub(crate) fn project(common: &Path) -> &Path {
 }
 
 pub(crate) fn run(folder: &Path, args: &[&str]) -> Result<String, Problem> {
-    run_for(PATIENCE, folder, args)
+    said(git::command(PATIENCE), folder, args)
 }
 
-pub(crate) fn run_for(patience: &str, folder: &Path, args: &[&str]) -> Result<String, Problem> {
-    let mut git = git::command(patience);
+/// What this git says in a folder.
+pub(crate) fn said(mut git: Command, folder: &Path, args: &[&str]) -> Result<String, Problem> {
     git.args(args)
         .current_dir(folder)
         .env("GIT_TERMINAL_PROMPT", "0");
@@ -345,6 +349,8 @@ fn without_hints(said: &str) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::{fs, process};
 
     use super::*;
@@ -376,6 +382,18 @@ pub(crate) mod tests {
 
         pub(crate) fn git(&self, args: &[&str]) -> String {
             run(&self.main(), args).unwrap()
+        }
+
+        /// A program that a repository can name, and the file that is there once it ran.
+        pub(crate) fn program(&self) -> (String, PathBuf) {
+            let (program, ran) = (self.0.join("program"), self.0.join("ran"));
+            fs::write(
+                &program,
+                format!("#!/bin/sh\ntouch '{}'\ntimeout 5 cat\n", ran.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&program, Permissions::from_mode(0o755)).unwrap();
+            (program.to_str().unwrap().to_owned(), ran)
         }
 
         pub(crate) fn add(&self, branch: &str) -> Result<String, String> {
@@ -488,6 +506,42 @@ pub(crate) mod tests {
         ];
         assert_eq!(seen, expected);
         assert!(all.iter().all(|listed| listed.committed.is_some()));
+    }
+
+    #[test]
+    fn a_list_runs_no_program_of_the_repository() {
+        let place = Place::new("signed");
+        let (program, ran) = place.program();
+        let commit = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+            author a <a@example.com> 1700000000 +0000\n\
+            committer a <a@example.com> 1700000000 +0000\n\
+            gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ==\n -----END PGP SIGNATURE-----\n\nsigned\n";
+        fs::write(place.0.join("commit"), commit).unwrap();
+        let signed = place.git(&["hash-object", "-t", "commit", "-w", "../commit"]);
+        place.git(&["update-ref", "refs/heads/main", signed.trim()]);
+        place.git(&["config", "gpg.program", &program]);
+        place.git(&["config", "log.showSignature", "true"]);
+        place.git(&["log", "-1"]);
+        assert!(ran.exists(), "git itself runs it");
+        fs::remove_file(&ran).unwrap();
+        let all = all(&place.main()).unwrap();
+        assert!(all[0].committed.is_some());
+        assert!(!ran.exists());
+
+        // A partial clone, which lacks the commit of a worktree.
+        for (name, value) in [
+            ("core.repositoryFormatVersion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", "/nowhere"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.uploadpack", &*program),
+        ] {
+            place.git(&["config", name, value]);
+        }
+        let main = place.main().join(".git/refs/heads/main");
+        fs::write(main, format!("{}\n", "1".repeat(40))).unwrap();
+        assert!(super::all(&place.main()).unwrap()[0].committed.is_none());
+        assert!(!ran.exists());
     }
 
     #[test]
