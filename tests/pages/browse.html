@@ -17,6 +17,8 @@
 <button style="top: 500px" onclick="locate()">Location</button>
 <button style="top: 560px" onclick="this.disabled = true; locate(); setTimeout(() => log('both', confirm('Both?')), 300)">Both</button>
 <button style="top: 670px" onclick="open('/popup', 'plain', 'popup')">Any size</button>
+<!-- Under the "Allow" of its own question. -->
+<button style="top: 0; left: auto; right: 60px; width: 120px" onmousedown="navigator.clipboard.readText().then(() => log('lure yes'), e => log('lure', e.name))">Lure</button>
 <script>
   const log = (...words) => fetch("/log/" + encodeURIComponent(words.map(String).join(" ")));
   const locate = () => navigator.geolocation.getCurrentPosition(() => log("location yes"), e => log("location", e.message));

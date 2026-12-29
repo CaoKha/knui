@@ -16,6 +16,7 @@ use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, TextEdit, Waker};
 
 use crate::ads::{self, Ads};
+use crate::dialog::TO_READ;
 use crate::engine::Engine;
 
 /// An engine that stops sooner than this after it started is not started again by itself.
@@ -81,6 +82,8 @@ pub(crate) struct Asked {
     pub(crate) question: Question,
     /// What the user has typed, if the page wants a text.
     pub(crate) field: Option<TextEdit>,
+    /// When it came, or last began to show.
+    since: Instant,
 }
 
 pub(crate) struct Download {
@@ -177,7 +180,14 @@ impl Asked {
             site,
             question,
             field,
+            since: Instant::now(),
         }
+    }
+
+    /// Whether this answer counts now. A page can ask at the first press of a double click, under the second.
+    fn takes(&self, answer: &Answer) -> bool {
+        let allows = matches!((&self.question, answer), (Question::Use(_), Answer::Yes));
+        !allows || self.since.elapsed() >= TO_READ
     }
 
     /// Whether the page stands still until the answer.
@@ -201,6 +211,23 @@ impl Page {
     /// The question to show.
     pub(crate) fn question(&self) -> Option<&Asked> {
         self.questions.first()
+    }
+
+    /// Takes a question away, and shows the next one.
+    fn end_question(&mut self, id: QuestionId) -> Option<Asked> {
+        let at = self.questions.iter().position(|asked| asked.id == id)?;
+        let ended = self.questions.remove(at);
+        if at == 0 {
+            self.show_question();
+        }
+        Some(ended)
+    }
+
+    /// From now on the user sees the first one.
+    fn show_question(&mut self) {
+        if let Some(first) = self.questions.first_mut() {
+            first.since = Instant::now();
+        }
     }
 
     /// The download to show.
@@ -371,6 +398,9 @@ impl Web {
         for (id, page) in &mut self.pages {
             if page.want != Want::Closed {
                 let is_shown = shown == Some(*id);
+                if is_shown && page.want == Want::Hidden {
+                    page.show_question();
+                }
                 page.want = if is_shown { Want::Shown } else { Want::Hidden };
             }
         }
@@ -449,17 +479,25 @@ impl Web {
         id: QuestionId,
         answer: impl FnOnce(&Asked) -> Answer,
     ) {
-        if let Some(state) = self.pages.get_mut(&page)
-            && let Some(at) = state.questions.iter().position(|asked| asked.id == id)
-        {
-            let asked = state.questions.remove(at);
-            match (&asked.question, answer(&asked)) {
-                (Question::Use(_), Answer::Yes) => state.allowed.push(id),
-                (_, answer) => self.tell(Command::Answer {
-                    question: id,
-                    answer,
-                }),
-            }
+        let Some(state) = self.pages.get_mut(&page) else {
+            return;
+        };
+        let Some(asked) = state.questions.iter().find(|asked| asked.id == id) else {
+            return;
+        };
+        let answer = answer(asked);
+        if !asked.takes(&answer) {
+            return;
+        }
+        let Some(asked) = state.end_question(id) else {
+            return;
+        };
+        match (asked.question, answer) {
+            (Question::Use(_), Answer::Yes) => state.allowed.push(id),
+            (_, answer) => self.tell(Command::Answer {
+                question: id,
+                answer,
+            }),
         }
     }
 
@@ -609,7 +647,7 @@ impl Web {
             Event::Withdrawn { page, question } => {
                 // A window that a page opened can close after the page.
                 if let Some(page) = self.pages.get_mut(&page) {
-                    page.questions.retain(|asked| asked.id != question);
+                    page.end_question(question);
                 }
                 Some(Change::Withdrawn(question))
             }
@@ -665,5 +703,83 @@ impl Web {
             // It hangs, or has quit already. Its events end now, and `update` starts another.
             running.engine.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use knui_wire::Use;
+
+    use super::*;
+
+    const PAGE: PageId = PageId(1);
+    const OTHER: PageId = PageId(2);
+
+    /// Two pages without an engine, the first of which shows and asks twice.
+    fn asks_twice() -> Web {
+        let mut web = Web {
+            profile: PathBuf::new(),
+            downloads: PathBuf::new(),
+            adblock: PathBuf::new(),
+            ads: None,
+            wake: Arc::new(|| {}),
+            engine: None,
+            engines: 0,
+            pages: HashMap::new(),
+            focus: None,
+            keyboard: None,
+        };
+        for page in [PAGE, OTHER] {
+            web.open(page, String::new());
+        }
+        web.show_only(Some(PAGE));
+        for id in [1, 2] {
+            web.receive(Event::Asks {
+                page: PAGE,
+                id: QuestionId(id),
+                site: "a.example".into(),
+                question: Question::Use(vec![Use::Camera]),
+            });
+        }
+        web
+    }
+
+    /// As if the user had time to read all that shows.
+    fn wait(web: &mut Web) {
+        for asked in &mut web.pages.get_mut(&PAGE).unwrap().questions {
+            asked.since -= TO_READ;
+        }
+    }
+
+    /// Presses "Allow", and tells what the page may use.
+    fn allow(web: &mut Web, id: u32) -> Vec<u32> {
+        web.answer(PAGE, QuestionId(id), Asked::yes);
+        web.pages[&PAGE].allowed.iter().map(|id| id.0).collect()
+    }
+
+    #[test]
+    fn a_question_that_only_just_shows_allows_nothing() {
+        let mut web = asks_twice();
+        assert!(allow(&mut web, 1).is_empty());
+        wait(&mut web);
+        assert_eq!(allow(&mut web, 1), [1]);
+        assert_eq!(allow(&mut web, 2), [1], "it came up under the last press");
+        wait(&mut web);
+        // Another page was over it, and went at a press.
+        web.show_only(Some(OTHER));
+        web.show_only(Some(PAGE));
+        assert_eq!(allow(&mut web, 2), [1]);
+        web.show_only(Some(PAGE));
+        wait(&mut web);
+        assert_eq!(allow(&mut web, 2), [1, 2]);
+    }
+
+    #[test]
+    fn no_counts_at_once() {
+        let mut web = asks_twice();
+        web.answer(PAGE, QuestionId(1), |_| Answer::No);
+        assert_eq!(web.pages[&PAGE].question().unwrap().id, QuestionId(2));
     }
 }

@@ -33,8 +33,9 @@ const MOST_SAID: f32 = 160.0;
 const NAMED: usize = 8;
 /// How long until it is looked at again whether Enter is still down.
 const ENTER_CHECK: Duration = Duration::from_millis(50);
-/// How long the user can't agree to a loss, as the last press can be for what was there before.
-const TO_READ: Duration = Duration::from_millis(500);
+/// How long the user can't agree to a loss or a permission, as the last press can be for what was there
+/// before.
+pub(crate) const TO_READ: Duration = Duration::from_millis(500);
 
 /// There is one at a time.
 pub(crate) struct Dialog {

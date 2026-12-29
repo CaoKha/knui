@@ -2612,6 +2612,18 @@ def browse(pointer, site):
     wait_for("end of its file", lambda: not any(saved.glob("*slow*")), 5)
     check("a download can be cancelled, and leaves no file", shell_eval("global.display.focus_window.title") == "browse")
 
+    # The page asks at the first press, and then its question is under the second.
+    pointer.move(right - 110, top + 19)
+    pointer.move(right - 110, top + 18)
+    settled(0.2)
+    pointer.click()
+    time.sleep(0.15)
+    pointer.click()
+    time.sleep(1)
+    check("the second press of a double click allows nothing", "lure yes" not in site.read_text())
+    click(right - 30, top + 18)
+    hears("lure NotAllowedError")
+
     row(2)
     screenshot("permission")
     click(right - 30, top + 18)
