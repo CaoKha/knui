@@ -13,7 +13,7 @@ use knui_core::{
 use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
 use rune::{
     El, FileDialogError, FileDialogOptions, FileDialogResult, PointerPress, TextEdit, Tx, WakeKey,
-    Waker, icon,
+    Waker,
 };
 
 use crate::checkouts::Checkout;
@@ -21,7 +21,7 @@ use crate::dialog::{Closing, Dialog};
 use crate::icons;
 use crate::keyboard::Keyboard;
 use crate::look::Look;
-use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
+use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New, Selected, Sign, sign};
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
@@ -50,7 +50,7 @@ pub(crate) struct State {
     pub(crate) removals: Vec<Closing>,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) usage: Usage,
-    /// What git could not do for a dialog that is closed.
+    /// What went wrong while no dialog could say so.
     pub(crate) failures: Vec<(Ticket, String)>,
     notices: Notices,
     /// A menu that opens once no mouse button is down, as a page keeps the mouse until then.
@@ -720,6 +720,60 @@ impl State {
             .open_deeds(self.look(), pane, deeds, at, tx.scale());
     }
 
+    /// Offers what can be done with code that is selected in the changes. The agents are those of the
+    /// space, the ones on screen first.
+    pub(crate) fn offer_code(
+        &mut self,
+        code: String,
+        excerpt: String,
+        at: PointerPress,
+        tx: &mut Tx,
+    ) {
+        self.close_menu();
+        let Some(space) = self.layout().and_then(Layout::shown_space) else {
+            return;
+        };
+        let panes = space.tabs().iter().flat_map(|tab| {
+            let panes = tab.root().panes();
+            panes.map(move |pane| (tab, pane.id))
+        });
+        let mut agents: Vec<_> = panes.filter(|(_, pane)| self.takes_code(*pane)).collect();
+        agents.sort_by_key(|(tab, _)| !ptr::eq(*tab, space.shown_tab()));
+        let agents = agents.into_iter().map(|(tab, pane)| {
+            // The name of a tab is for all that is in it.
+            let is_alone = tab.root().panes().nth(1).is_none();
+            let title = tab.name().filter(|_| is_alone);
+            let title = title.unwrap_or_else(|| self.pane_title(pane));
+            (pane, self.pane_sign(pane), title.to_owned())
+        });
+        let agents = agents.collect();
+        self.menus.open_code(
+            self.look(),
+            Selected { code, excerpt },
+            agents,
+            at,
+            tx.scale(),
+        );
+    }
+
+    /// Whether an agent in a pane waits for what the user types. Only then does it say what it does. For
+    /// another program each line of a text could end with Enter, and a shell would run them.
+    fn takes_code(&self, pane: PaneId) -> bool {
+        let workspace = self.core.workspace();
+        workspace.is_some_and(|it| it.is_running(pane)) && self.activity(pane).is_some()
+    }
+
+    /// Puts code before an agent, so that the user can ask about it.
+    fn send_code(&mut self, pane: PaneId, excerpt: String, tx: &mut Tx) {
+        if !self.takes_code(pane) {
+            let why = "The agent has ended, so it did not get the code.".to_owned();
+            return self.failures.push((self.worktrees.ticket(), why));
+        }
+        tx.clear_text_selection();
+        self.terminals.paste(pane, excerpt);
+        self.go(pane, tx);
+    }
+
     /// Closes the menu that is open or waits, and tells its page. Returns what was open.
     fn close_menu(&mut self) -> Option<Offer> {
         if let Some(waits) = self.next_menu.take() {
@@ -866,13 +920,15 @@ impl State {
 
     /// The icon of what runs in a pane.
     pub(crate) fn pane_icon(&self, pane: PaneId, size: f32) -> El {
-        let (sign, colour) = if self.web.page(page(pane)).is_some() {
-            (&icons::GLOBE, None)
-        } else {
-            let name = self.terminal(pane).and_then(Terminal::program);
-            icons::of_program(self.look(), name.unwrap_or_default())
-        };
-        icon(sign, size).color(colour.unwrap_or(self.look().muted))
+        sign(self.look(), self.pane_sign(pane), size)
+    }
+
+    fn pane_sign(&self, pane: PaneId) -> Sign {
+        if self.web.page(page(pane)).is_some() {
+            return (&icons::GLOBE, None);
+        }
+        let name = self.terminal(pane).and_then(Terminal::program);
+        icons::of_program(self.look(), name.unwrap_or_default())
     }
 
     /// Where the program of a pane works, from the home folder if it is in there.
@@ -1120,6 +1176,14 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Choice::New(new)) => s.pick(new, tx),
         Some(Choice::OfPage(question, chosen)) => s.web.answer_menu(question, chosen),
         Some(Choice::OfPane(pane, deed)) => s.act(pane, deed, tx),
+        Some(Choice::Copy(code)) => {
+            tx.copy(code);
+            tx.clear_text_selection();
+        }
+        Some(Choice::Send(pane, excerpt)) => {
+            s.send_code(pane, excerpt, tx);
+            changed = true;
+        }
         Some(Choice::Theme(theme)) => {
             s.settings.choose(theme);
             s.repaint(tx);

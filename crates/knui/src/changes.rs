@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::ptr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -220,16 +221,23 @@ impl List {
         Some((section, section.files.get(file)?))
     }
 
+    /// A line of code in the list, and where it is.
+    fn line(&self, at: usize) -> Option<(Group, &File, Shown<'_>)> {
+        let Row::Line(section, file, line) = *self.rows.get(at)? else {
+            return None;
+        };
+        let (section, file) = self.file(section, file)?;
+        let Some(Diff::Lines(lines)) = &file.diff else {
+            return None;
+        };
+        let shown = lines.get(line).filter(|shown| shown.side != Side::Gap)?;
+        Some((section.group, file, shown))
+    }
+
     /// The code between two places, without what is around it in the list.
     fn code(&self, start: &VirtualDocumentEndpoint, end: &VirtualDocumentEndpoint) -> String {
         let rows = (start.row_index()..=end.row_index()).filter_map(|at| {
-            let Row::Line(section, file, line) = *self.rows.get(at)? else {
-                return None;
-            };
-            let Some(Diff::Lines(lines)) = &self.file(section, file)?.1.diff else {
-                return None;
-            };
-            let shown = lines.get(line).filter(|shown| shown.side != Side::Gap)?;
+            let (_, _, shown) = self.line(at)?;
             let (mut from, mut to) = (0, shown.text.len());
             if at == start.row_index() {
                 from = start.byte_offset();
@@ -241,6 +249,80 @@ impl List {
         });
         rows.collect::<Vec<_>>().join("\n")
     }
+
+    /// The whole lines between two places, with where they are. Each run of lines is a diff of its own.
+    fn excerpt(
+        &self,
+        root: &Path,
+        start: &VirtualDocumentEndpoint,
+        end: &VirtualDocumentEndpoint,
+    ) -> String {
+        let (mut first, mut last) = (start.row_index(), end.row_index());
+        // It begins after the last letter of a line, or ends before the first one.
+        let before = start.byte_offset();
+        if last > first && before > 0 {
+            let line = self.line(first);
+            first += usize::from(line.is_some_and(|(_, _, line)| line.text.len() == before));
+        }
+        if last > first && end.byte_offset() == 0 {
+            last -= 1;
+        }
+        let lines: Vec<_> = (first..=last).map(|at| self.line(at)).collect();
+        let runs = lines.chunk_by(|line, next| match (line, next) {
+            (Some((_, file, _)), Some((_, next, _))) => ptr::eq(*file, *next),
+            _ => false,
+        });
+        let runs = runs.filter_map(|run| {
+            let (group, file, _) = run.first()?.as_ref()?;
+            let lines = run.iter().flatten().map(|(_, _, shown)| shown);
+            Some(excerpt(root, *group, file, &lines.collect::<Vec<_>>()))
+        });
+        // Apart from what is before the caret already.
+        format!(" {}", runs.collect::<String>())
+    }
+}
+
+/// Some lines of a file that follow each other, for an agent. It can work in another folder.
+fn excerpt(root: &Path, group: Group, file: &File, lines: &[&Shown]) -> String {
+    // What is only in the old file has its numbers.
+    let is_old = lines.iter().all(|line| line.side == Side::Removed);
+    let shown = lines.iter();
+    let shown = shown.filter(|line| is_old || line.side != Side::Removed);
+    let mut numbers = shown.map(|line| line.number);
+    let first = numbers.next().unwrap_or_default();
+    let last = numbers.next_back().unwrap_or(first);
+    let path = match &file.kind {
+        Kind::Renamed { from } if is_old => from,
+        _ => &file.path,
+    };
+    let mut place = format!("{}:{first}", root.join(path).display());
+    if last != first {
+        place.push_str(&format!("-{last}"));
+    }
+    place.push_str(match group {
+        _ if is_old => " (before the change)",
+        // The file can have other lines since then.
+        Group::Committed => " (as committed)",
+        Group::Uncommitted => "",
+    });
+    let mut fence = "```".to_owned();
+    while lines.iter().any(|line| line.text.contains(&fence)) {
+        fence.push('`');
+    }
+    let mut excerpt = format!("{place}\n{fence}diff\n");
+    for line in lines {
+        let sign = match line.side {
+            Side::Added => '+',
+            Side::Removed => '-',
+            Side::Same | Side::Gap => ' ',
+        };
+        excerpt.push(sign);
+        excerpt.push_str(line.text);
+        excerpt.push('\n');
+    }
+    excerpt.push_str(&fence);
+    excerpt.push('\n');
+    excerpt
 }
 
 impl Repository {
@@ -506,11 +588,21 @@ pub(crate) fn list(look: &Look, changes: &Changes, root: &Path) -> El {
     };
     let rows = col().key("rows").w_full().growth(growth);
     let copied = repository.list.clone();
+    let offered = repository.list.clone();
+    let root = root.to_owned();
     // The revision stays, or what is selected would not stay selected while an agent changes other files.
     let rows = rows
         .selection_group(true)
         .virtual_document_copy(0, move |selected| {
             Some(copied.code(selected.start(), selected.end()))
+        })
+        .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
+            if let Some(selected) = tx.virtual_document_selection() {
+                let (start, end) = (selected.start(), selected.end());
+                let code = offered.code(start, end);
+                let excerpt = offered.excerpt(&root, start, end);
+                s.offer_code(code, excerpt, at, tx);
+            }
         });
     list.child(
         rows.virtual_rows(
@@ -656,6 +748,44 @@ mod tests {
         assert_eq!(code((6, 0), (8, 0)), "\n");
         assert_eq!(code((11, 0), (13, 3)), "end\nold");
         assert_eq!(code((3, 4), (99, 0)).lines().count(), 17);
+    }
+
+    #[test]
+    fn an_agent_gets_whole_lines_with_their_place() {
+        let mut test = Test::new();
+        test.asks();
+        test.answer(vec![file("new/a", None), file("b", None)]);
+        test.toggle("new/a");
+        test.toggle("b");
+        let renamed = |diff| File {
+            kind: Kind::Renamed {
+                from: "old/a".into(),
+            },
+            ..file("new/a", diff)
+        };
+        let far = " \n".repeat(20);
+        let said = format!("@@ -1 +1 @@\n-old\n+\tn```w\n{far}+end\n");
+        let lines = || Some(Diff::Lines(Lines::parse(&said, Lang::PLAIN)));
+        test.answer(vec![renamed(lines()), file("b", lines())]);
+        let list = &test.changes.of(root()).unwrap().list;
+        let excerpt = |start: (usize, usize), end: (usize, usize)| {
+            let place = |(row, byte)| VirtualDocumentEndpoint::new(row, "", "", byte);
+            list.excerpt(root(), &place(start), &place(end))
+        };
+        let both = " /repository/new/a:1\n````diff\n-old\n+\tn```w\n````\n";
+        assert_eq!(excerpt((2, 1), (3, 2)), both);
+        assert_eq!(excerpt((2, 1), (4, 0)), both, "nothing of the last line");
+        let new = " /repository/new/a:1\n````diff\n+\tn```w\n````\n";
+        assert_eq!(excerpt((2, 3), (3, 2)), new, "nothing of the first line");
+        let gone = " /repository/old/a:1 (before the change)\n```diff\n-old\n```\n";
+        assert_eq!(excerpt((2, 0), (2, 3)), gone);
+        // Over the gap, and into the next file.
+        let runs = [
+            " /repository/new/a:3-4\n```diff\n \n \n```\n",
+            "/repository/new/a:19-22\n```diff\n \n \n \n+end\n```\n",
+            "/repository/b:1 (before the change)\n```diff\n-old\n```\n",
+        ];
+        assert_eq!(excerpt((5, 0), (13, 3)), runs.concat());
     }
 
     #[test]

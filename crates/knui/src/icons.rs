@@ -20,6 +20,7 @@ icons! {
     CHEVRON_RIGHT "chevron-right"
     CLAUDE "claude"
     CODEX "codex"
+    COPY "copy"
     CROSS "cross"
     DASHED "dashed"
     DOCKER "docker"

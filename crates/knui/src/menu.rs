@@ -1,4 +1,4 @@
-//! What the + buttons offer, and a right click in a page or on a space. A menu is a window of its own, as
+//! What the + buttons offer, and a right click in a page, on a space or on selected code. A menu is a window of its own, as
 //! a page would cover it in this one.
 
 use knui_core::PaneId;
@@ -42,6 +42,21 @@ pub(crate) enum Pick {
     Changes,
     Pulls,
     Issues,
+}
+
+/// What can be done with selected code.
+#[derive(Clone, Copy)]
+pub(crate) enum CodeDeed {
+    Copy,
+    /// To the agent in this pane.
+    Send(PaneId),
+}
+
+/// What the user selected in the changes when the menu opened.
+pub(crate) struct Selected {
+    pub(crate) code: String,
+    /// The same as an agent gets it.
+    pub(crate) excerpt: String,
 }
 
 /// What can be done with a space.
@@ -107,7 +122,7 @@ impl Pick {
         }
     }
 
-    pub(crate) fn icon(self, look: &Look) -> (&'static Icon, Option<Color>) {
+    pub(crate) fn icon(self, look: &Look) -> Sign {
         match self {
             Self::Terminal => (&icons::TERMINAL, None),
             Self::Agent(agent) => icons::of_program(look, agent.program),
@@ -182,6 +197,8 @@ pub(crate) enum Offer {
     OfPane(PaneId, Vec<Option<Deed>>),
     /// The same.
     Themes(Vec<Option<&'static Theme>>),
+    /// None is a line, or that there is no agent.
+    OfCode(Selected, Vec<Option<CodeDeed>>),
 }
 
 pub(crate) enum Choice {
@@ -190,19 +207,25 @@ pub(crate) enum Choice {
     OfPage(QuestionId, Option<i32>),
     OfPane(PaneId, Deed),
     Theme(&'static Theme),
+    Copy(String),
+    Send(PaneId, String),
 }
 
 impl Offer {
     /// The choice in a row, or that there was none.
-    pub(crate) fn choice(&self, row: Option<usize>) -> Option<Choice> {
+    fn choice(self, row: Option<usize>) -> Option<Choice> {
         match self {
             Self::New(_, picks) => Some(Choice::New(*picks.get(row?)?)),
             Self::OfPage(question, ids) => {
                 let chosen = row.and_then(|row| *ids.get(row)?);
-                Some(Choice::OfPage(*question, chosen))
+                Some(Choice::OfPage(question, chosen))
             }
-            Self::OfPane(pane, deeds) => Some(Choice::OfPane(*pane, (*deeds.get(row?)?)?)),
+            Self::OfPane(pane, deeds) => Some(Choice::OfPane(pane, (*deeds.get(row?)?)?)),
             Self::Themes(themes) => Some(Choice::Theme((*themes.get(row?)?)?)),
+            Self::OfCode(selected, deeds) => Some(match (*deeds.get(row?)?)? {
+                CodeDeed::Copy => Choice::Copy(selected.code),
+                CodeDeed::Send(pane) => Choice::Send(pane, selected.excerpt),
+            }),
         }
     }
 }
@@ -267,6 +290,31 @@ impl Menus {
         let row = |deed: &Option<Deed>| deed.map_or(Row::Separator, Row::of_deed);
         let rows = deeds.iter().map(row).collect();
         self.open(look, Offer::OfPane(pane, deeds), rows, place, scale);
+    }
+
+    /// Opens a menu for selected code at the pointer. `agents` are those that can get it, by their icon
+    /// and title.
+    pub(crate) fn open_code(
+        &mut self,
+        look: &'static Look,
+        selected: Selected,
+        agents: Vec<(PaneId, Sign, String)>,
+        at: PointerPress,
+        scale: f32,
+    ) {
+        let place = |size| PopupPlacement::at_point(at.x, at.y, size);
+        let copy = Row::plain(Some((&icons::COPY, None)), "Copy".to_owned(), true);
+        let mut offers = vec![(Some(CodeDeed::Copy), copy), (None, Row::Separator)];
+        if agents.is_empty() {
+            let none = Row::plain(None, "No agent in this space".to_owned(), false);
+            offers.push((None, none));
+        }
+        offers.extend(agents.into_iter().map(|(pane, sign, title)| {
+            let row = Row::plain(Some(sign), format!("Send to {title}"), true);
+            (Some(CodeDeed::Send(pane)), row)
+        }));
+        let (deeds, rows) = offers.into_iter().unzip();
+        self.open(look, Offer::OfCode(selected, deeds), rows, place, scale);
     }
 
     /// Opens the menu of the themes over its button, the dark ones first.
@@ -341,7 +389,7 @@ impl Menus {
     pub(crate) fn question(&self) -> Option<QuestionId> {
         match self.open.as_ref()?.menu {
             Offer::OfPage(question, _) => Some(question),
-            Offer::New(..) | Offer::OfPane(..) | Offer::Themes(_) => None,
+            Offer::New(..) | Offer::OfPane(..) | Offer::Themes(_) | Offer::OfCode(..) => None,
         }
     }
 
@@ -370,11 +418,14 @@ impl Menus {
     }
 }
 
+/// An icon, in its own colour if it has one.
+pub(crate) type Sign = (&'static Icon, Option<Color>);
+
 /// A row of a menu.
 enum Row {
     Separator,
     Choice {
-        icon: Option<(&'static Icon, Option<Color>)>,
+        icon: Option<Sign>,
         name: String,
         /// The keys that do the same.
         keys: Option<(Shortcut, &'static str)>,
@@ -387,6 +438,17 @@ enum Row {
 }
 
 impl Row {
+    fn plain(icon: Option<Sign>, name: String, usable: bool) -> Self {
+        Self::Choice {
+            icon,
+            name,
+            keys: None,
+            usable,
+            deletes: false,
+            chosen: false,
+        }
+    }
+
     fn of_pick(look: &Look, pick: Pick) -> Self {
         Self::Choice {
             icon: Some(pick.icon(look)),
@@ -424,17 +486,7 @@ impl Row {
     fn of_page(line: MenuLine) -> (Option<i32>, Self) {
         match line {
             MenuLine::Separator => (None, Self::Separator),
-            MenuLine::Choice { id, name, usable } => {
-                let row = Self::Choice {
-                    icon: None,
-                    name,
-                    keys: None,
-                    usable,
-                    deletes: false,
-                    chosen: false,
-                };
-                (Some(id), row)
-            }
+            MenuLine::Choice { id, name, usable } => (Some(id), Self::plain(None, name, usable)),
         }
     }
 
@@ -587,7 +639,7 @@ fn line(look: &Look, at: usize, shown: &Row, lit: bool) -> El {
     if lit { line.fill(look.on()) } else { line }
 }
 
-pub(crate) fn sign(look: &Look, (sign, colour): (&'static Icon, Option<Color>), size: f32) -> El {
+pub(crate) fn sign(look: &Look, (sign, colour): Sign, size: f32) -> El {
     icon(sign, size).color(colour.unwrap_or(look.muted))
 }
 

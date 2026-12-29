@@ -54,6 +54,8 @@ When the computer was off, each shell opens where it was. Agents don't start aga
 
 The gauge beside the gear shows what is left of the plans of Claude Code, Codex and Pi (OpenCode Go). When it opens, Knui reads the sign-ins that they keep (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.pi/agent/auth.json`, or in the folders that `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` name, if Knui was started with them), and has `curl` 8.4 or newer ask `api.anthropic.com`, `chatgpt.com` and `opencode.ai`, each with its own. It keeps, shows and logs none of them.
 
+In the changes, select code with the mouse and right-click it to send it to an agent in the same space. It goes into the agent's input, with its file and lines, so that you can add a question.
+
 Pages save files in your downloads folder. The panel reads changes with `git`, and pull requests and issues with [`gh`](https://cli.github.com) and its login, from the host that `gh` uses by default. Their pages open in the app's own browser, so for private repositories sign in to GitHub there once.
 
 ## Not there yet

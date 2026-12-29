@@ -39,6 +39,8 @@ pub(crate) struct Terminals {
     composing: String,
     /// What the mouse selected last, for a middle click here or in another program.
     selected: String,
+    /// What a terminal gets once it is attached.
+    to_paste: Option<(PaneId, String)>,
 }
 
 /// The cell of a character: whole pixels, given in points.
@@ -89,6 +91,7 @@ impl Terminals {
             focused: None,
             composing: String::new(),
             selected: String::new(),
+            to_paste: None,
         }
     }
 
@@ -122,6 +125,9 @@ impl Terminals {
                 }
             }
         }
+        // The user went elsewhere before, or the program ended.
+        self.to_paste
+            .take_if(|(pane, _)| shown.get(pane) != Some(&true));
         let mut changed = false;
         for (pane, runs) in shown {
             let view = self.views.entry(pane).or_default();
@@ -131,7 +137,14 @@ impl Terminals {
                     view.attach(pane, size, &self.wake, tx);
                 }
                 view.tell(size, self.focused == Some(pane));
-                let Some(news) = view.news(tx) else { continue };
+                let news = view.news(tx);
+                // After the news, as they can say that it is not attached any more.
+                if let Some(link) = &view.attached
+                    && let Some((_, text)) = self.to_paste.take_if(|(to, _)| *to == pane)
+                {
+                    link.terminal.send(Input::Paste(text));
+                }
+                let Some(news) = news else { continue };
                 if let Some(selected) = news.selected {
                     self.selected = selected;
                     tx.offer_primary_selection(|s: &State| s.terminals.selected.clone());
@@ -158,6 +171,11 @@ impl Terminals {
     pub(crate) fn focus(&mut self, pane: Option<PaneId>) {
         self.focused = pane;
         self.composing.clear();
+    }
+
+    /// Pastes a text into a terminal that shows, or that goes on screen now.
+    pub(crate) fn paste(&mut self, pane: PaneId, text: String) {
+        self.to_paste = Some((pane, text));
     }
 
     pub(crate) fn send(&self, pane: PaneId, input: Input) {

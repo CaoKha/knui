@@ -1127,6 +1127,19 @@ def drag(pointer, x, y, far, down=0):
     settled(0.5)
 
 
+# Says what it does, and writes down what it gets, up to Ctrl+D.
+AGENT = """import os, pathlib, tty
+tty.setraw(0)
+print("\\033[?2004h\\033]7501;state=idle\\007", end="", flush=True)
+here = pathlib.Path(__file__).parent
+(here / "pid").write_text(str(os.getpid()))
+with open(here / "got", "wb", 0) as got:
+    while (some := os.read(0, 4096)) != b"\\4":
+        got.write(some)
+print("\\033[?2004l", end="")
+"""
+
+
 def changes(pointer):
     """The list of what changed in the repository: files open to their lines, and it follows the work."""
     folder = new_folder("changes", old="same\n" * 30, **{"long.rs": "1\n"})
@@ -1211,6 +1224,68 @@ def changes(pointer):
     pointer.key(CTRL, ord("c"))
     here = says(pointer, folder, "echo here").strip()
     check(f"and so does one after another key: {here}", here == "here")
+
+    def offered(row, meanwhile=lambda: None):
+        """Selects the five lines, and picks one of what a right click on them offers."""
+        drag(pointer, *start, PANEL - 100, 64)
+        click_at(pointer, *start, 0x111)
+        screenshot(f"offer-{row}")
+        meanwhile()
+        click_at(pointer, start[0] + 60, start[1] + 5 + row)
+    (folder / "said").unlink()
+    time.sleep(4)
+    away = new_folder("agent", agent=AGENT)
+    # So that something else was copied last.
+    drag(pointer, *start, 40)
+    pointer.key(CTRL, ord("c"))
+    pointer.type(f"cat > {away / 'copied'}")
+    pointer.key(ENTER)
+    offered(14)
+    pointer.key(CTRL, SHIFT, ord("v"))
+    time.sleep(0.5)
+    pointer.key(ENTER)
+    pointer.key(CTRL, ord("d"))
+    copied = soon(lambda: (away / "copied").read_text(), "\n".join(lines[3:8]) + "\n")
+    check(f"a right click on a selection copies it too: {copied!r}", copied == "\n".join(lines[3:8]) + "\n")
+    # An agent in another tab, which takes what it gets as real ones do.
+    pointer.key(CTRL, SHIFT, ord("t"))
+    time.sleep(2)
+    pointer.type(f"python3 {away / 'agent'}")
+    pointer.key(ENTER)
+    wait_for("agent", (away / "got").exists, 10)
+    time.sleep(1)
+    pointer.key(CTRL, 0xFF55)
+    settled(1)
+    shown_tab = lambda: layout()["spaces"][0]["shown"]
+    before = shown_tab()
+    offered(28 + 9 + 14)
+    wait_for("code", lambda: b"201~" in (away / "got").read_bytes(), 5)
+    pointer.type("why?")
+    got = soon(lambda: (away / "got").read_bytes().endswith(b"why?") and (away / "got").read_text(newline=""), None, 1)
+    screenshot("sent")
+    code = "".join(f"{line}\r" for line in ["```diff", *(f"+{line}" for line in lines[3:8]), "```"])
+    wanted = f"\033[200~ {folder}/done.rs:4-8 (as committed)\r{code}\033[201~why?"
+    check(f"or sends it to the agent, which then has the keyboard: {before}, {shown_tab()}, {got!r}", got == wanted and [before, shown_tab()] == [0, 1])
+    pointer.key(CTRL, 0xFF55)
+    settled(1)
+
+    def end_agent():
+        os.kill(int((away / "pid").read_text()), signal.SIGKILL)
+        time.sleep(1)
+    offered(28 + 9 + 14, end_agent)
+    settled(1)
+    screenshot("ended")
+    check(f"one that ends while the menu is open gets nothing, and neither does its shell: {shown_tab()}", shown_tab() == 0)
+    pointer.key(CTRL, 0xFF56)
+    settled(1)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    settled(1)
+    offered(28 + 9 + 14)
+    pointer.key(ESCAPE)
+    here = says(pointer, folder, "echo here").strip()
+    (folder / "said").unlink()
+    time.sleep(4)
+    check(f"without an agent the code goes nowhere: {here}", here == "here")
     click_at(pointer, *done)
     settled(1)
     click_at(pointer, *file(1))
