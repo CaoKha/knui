@@ -833,6 +833,50 @@ def pick_rename(pointer, x, y, meanwhile=lambda: None):
     click_at(pointer, x + 60, y + 5 + 14)
 
 
+def scripts(pointer):
+    """Scripts start, use and end terminals with the window open or closed, and what the user sees and types in stays."""
+    def ask(*words):
+        said = subprocess.run([APP.with_name("knui-server"), *words], capture_output=True, text=True, timeout=30)
+        if said.returncode:
+            raise SystemExit(f"FAILED: {words}: {said.stderr}")
+        return said.stdout
+
+    # It asks for something once it got a text.
+    agent = "say() { printf '\\033]7501;state=%s:app=stub\\007' $1; }; say idle; read -r text; say working; echo \"got $text\"; sleep 1; say blocked; cat"
+    run = lambda name: json.loads(ask("run", "--name", name, "--cwd", str(work), "--", "sh", "-c", agent))
+    names = lambda: [space["name"] for space in layout()["spaces"]]
+    mine, work = new_folder("mine"), new_folder("work")
+    for folder in mine, work:
+        subprocess.run(["git", "init", "-q", folder], check=True)
+    app = terminal(pointer, mine)
+    run("issue-7")
+    check(f"a script's terminal gets a space with the name of its folder: {soon(names, ['mine', 'work'])}", names() == ["mine", "work"])
+    here = says(pointer, mine, "pwd").strip()
+    check(f"what shows stays, with the keyboard: {here}", here == str(mine) and layout()["shown"] == 0)
+    ask("send", "issue-7", "hello")
+    ask("wait", "issue-7", "--timeout", "10")
+    check("it reads what its text did", "got hello" in ask("read", "issue-7"))
+    check(f"the sidebar tells that the agent needs the user: {soon(marks, ['yellow'])}", marks() == ["yellow"])
+    run("issue-8")
+    tabs = lambda: [len(space["tabs"]) for space in layout()["spaces"]]
+    check(f"the next one in that folder is a tab beside it: {soon(tabs, [1, 2])}", tabs() == [1, 2])
+    screenshot("two")
+    ask("kill", "issue-7")
+    ask("kill", "issue-8")
+    check(f"their tabs close when a script ends them: {soon(names, ['mine'])}", names() == ["mine"])
+    here = says(pointer, mine, "pwd").strip()
+    check("and the keyboard is still in the shell", here == str(mine))
+    close_window()
+    gone("quit")
+    run("issue-9")
+    app = start("app", str(APP))
+    check(f"what a script started with the window closed is there at the next start: {soon(names, ['mine', 'work'], 20)}", names() == ["mine", "work"])
+    ask("kill", "issue-9")
+    check(f"and closes too: {soon(names, ['mine'])}", names() == ["mine"])
+    app.kill()
+    gone("kill -9")
+
+
 def tabs(pointer):
     """The window's own parts: tabs and panes close with the mouse, groups fold, the sidebar hides, and the top moves the window."""
     say = "while read state; do printf '\\033]7501;state=%s\\007' $state; done"
@@ -2784,6 +2828,8 @@ def main():
         return terminals(pointer)
     if SCENARIO == "tabs":
         return tabs(pointer)
+    if SCENARIO == "scripts":
+        return scripts(pointer)
     if SCENARIO == "changes":
         return changes(pointer)
     if SCENARIO == "panel":

@@ -26,5 +26,9 @@ name = "recovery"
 harness = false
 
 [[test]]
+name = "script"
+harness = false
+
+[[test]]
 name = "server"
 harness = false

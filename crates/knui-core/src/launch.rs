@@ -1,6 +1,7 @@
 //! Starts knui-server as a service of systemd, which starts it again when it dies. When there is a new
 //! build of it, that takes over, and the programs go on.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io;
@@ -20,6 +21,22 @@ use crate::wire;
 const START: Duration = Duration::from_secs(5);
 /// What the server has to know about this session. systemd has its own variables.
 const VARIABLES: [&str; 2] = ["KNUI_SESSION", "XDG_STATE_HOME"];
+/// What programs in terminals need to reach this login's display, sound and keys.
+const LOGIN: [&str; 5] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+];
+
+/// The variables that programs get, as the server can be older than this login.
+pub fn session() -> BTreeMap<String, String> {
+    let variables = LOGIN.iter();
+    variables
+        .filter_map(|name| Some((name.to_string(), env::var(name).ok()?)))
+        .collect()
+}
 
 /// Returns once this build of the server runs.
 pub fn launch(program: &Path) -> anyhow::Result<()> {
@@ -28,21 +45,38 @@ pub fn launch(program: &Path) -> anyhow::Result<()> {
     if is_there && fs::read_to_string(wire::lock()).is_ok_and(|running| running == wanted) {
         return Ok(());
     }
-    let runtime = wire::runtime();
-    if !runtime.join("systemd/private").exists() {
+    if !has_systemd() {
         ensure!(
             !is_there,
             "another version of knui-server runs, and its programs would end with it"
         );
         return start(program);
     }
+    have_served(program, "restart")
+}
+
+/// Starts the server for a script, if none runs. One that is just starting stays.
+pub(crate) fn launch_missing(program: &Path) -> anyhow::Result<()> {
+    if has_systemd() {
+        have_served(program, "start")
+    } else {
+        start(program)
+    }
+}
+
+fn has_systemd() -> bool {
+    wire::runtime().join("systemd/private").exists()
+}
+
+/// Has systemd run it, with this command of systemctl.
+fn have_served(program: &Path, how: &str) -> anyhow::Result<()> {
     let unit = format!("{}-server.service", wire::session());
-    let folder = runtime.join("systemd/user");
+    let folder = wire::runtime().join("systemd/user");
     fs::create_dir_all(&folder)?;
     fs::write(folder.join(&unit), service(program))?;
     // Also if the file is the same: an app can have died before this.
     systemctl(&["daemon-reload"])?;
-    systemctl(&["restart", &unit])
+    systemctl(&[how, &unit])
 }
 
 /// Tells one build of a program from another, also the same one in another place: systemd starts it there.

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 pub use knui_terminal::{Activity, Status};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::{Input, Palette, PaneId, Size};
 
@@ -30,6 +31,77 @@ pub enum Hello {
     View { pane: PaneId, size: Size },
     /// Asks for all terminals once, as a [`Terminals`]. The app stays the app.
     List,
+    /// Asks for something once, for a script. The answer is a [`Result`] of what is said there, or why not.
+    /// The app stays the app, and a view stays the view.
+    Ask(Ask),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Ask {
+    /// Starts a program, and gives its number, a [`PaneId`]. The app gives it a pane.
+    Run(Run),
+    /// Gives each terminal, and what is known of the ones that are gone: a list of [`Known`].
+    List,
+    /// Pastes a text and presses Enter. Refused if it would answer a question for the user, or go into what
+    /// the user types, unless it is forced.
+    Send {
+        pane: PaneId,
+        text: String,
+        force: bool,
+    },
+    /// Gives the screen and so many lines above it, a [`String`].
+    Read { pane: PaneId, above: usize },
+    /// Ends all that runs in it. That takes a moment: it is [`State::Killed`] once nothing is left.
+    Kill(PaneId),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub name: Name,
+    pub labels: BTreeMap<String, String>,
+    pub command: Vec<String>,
+    pub folder: String,
+    /// As in [`Hello::App`].
+    pub session: BTreeMap<String, String>,
+}
+
+/// What a script calls its terminal. No other one that runs has the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Name(String);
+
+#[derive(Debug, Error)]
+#[error("a name is 1 to 32 of a-z, 0-9, - and _, and not like t7, which is an address")]
+pub struct BadName;
+
+/// A terminal that a script started. It is known longer than the terminal is there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Script {
+    pub name: Name,
+    pub labels: BTreeMap<String, String>,
+    pub folder: String,
+    pub life: Life,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Life {
+    Runs,
+    /// Without a code when something killed it, or it could not start.
+    Over {
+        code: Option<i32>,
+    },
+}
+
+/// What a script hears about a terminal.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Known<'a> {
+    pub pane: PaneId,
+    /// None if the user opened it.
+    pub script: Option<Cow<'a, Script>>,
+    /// None once it is gone.
+    pub terminal: Option<Cow<'a, Terminal>>,
+    /// That of its status.
+    pub message: Option<Cow<'a, str>>,
 }
 
 pub type Terminals<'a> = BTreeMap<PaneId, Cow<'a, Terminal>>;
@@ -84,7 +156,61 @@ pub struct Terminal {
     pub foreground: Option<Foreground>,
 }
 
+impl Name {
+    const LONGEST: usize = 32;
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Name {
+    type Error = BadName;
+
+    fn try_from(name: String) -> Result<Self, BadName> {
+        let is_good = |letter: u8| {
+            letter.is_ascii_lowercase() || letter.is_ascii_digit() || b"-_".contains(&letter)
+        };
+        let has_length = (1..=Self::LONGEST).contains(&name.len());
+        let is_name = has_length && name.bytes().all(is_good) && PaneId::at(&name).is_none();
+        is_name.then_some(Self(name)).ok_or(BadName)
+    }
+}
+
+impl From<Name> for String {
+    fn from(name: Name) -> Self {
+        name.0
+    }
+}
+
+impl PaneId {
+    /// How scripts write it, such as `t7`.
+    pub fn address(self) -> String {
+        format!("t{}", self.0)
+    }
+
+    pub fn at(address: &str) -> Option<Self> {
+        address.strip_prefix('t')?.parse().ok().map(Self)
+    }
+}
+
 impl Terminal {
+    /// Whether nothing runs in it.
+    pub(crate) fn is_over(&self) -> bool {
+        match self.state {
+            State::Starting | State::Running { .. } => false,
+            State::Ended { .. } | State::Failed(_) | State::Killed => true,
+        }
+    }
+
+    /// Of its program, if that ended by itself.
+    pub(crate) fn code(&self) -> Option<i32> {
+        match self.state {
+            State::Ended { code } => code,
+            State::Starting | State::Running { .. } | State::Failed(_) | State::Killed => None,
+        }
+    }
+
     /// Where the user's shell is, while it waits for a command.
     pub(crate) fn shell_folder(&self) -> Option<&str> {
         let front = self.foreground.as_ref()?;
@@ -106,6 +232,8 @@ pub enum State {
     },
     /// It could not start.
     Failed(String),
+    /// A script ended it, with all that it started.
+    Killed,
 }
 
 /// The program that has the terminal now.

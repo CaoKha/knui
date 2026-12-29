@@ -139,6 +139,27 @@ impl Console {
         self.screen.answers()
     }
 
+    /// The screen and so many lines above it.
+    pub(crate) fn text(&self, above: usize) -> String {
+        self.screen.text(above)
+    }
+
+    /// What the program gets for a paste. Who looks at it doesn't notice.
+    pub(crate) fn paste(&self, text: &str) -> Vec<u8> {
+        keys::paste(text, self.screen.modes())
+    }
+
+    /// The same for Enter.
+    pub(crate) fn enter(&self) -> Vec<u8> {
+        let (modes, exact) = (self.screen.modes(), self.screen.exact_keys());
+        keys::key(&Key::Enter, Mods::default(), modes, exact)
+    }
+
+    /// Whether the program can tell a paste from what is typed.
+    pub(crate) fn knows_pastes(&self) -> bool {
+        self.screen.modes().bracketed_paste
+    }
+
     pub(crate) fn take_title(&mut self) -> Option<String> {
         self.screen.take_title()
     }
@@ -201,7 +222,7 @@ impl Console {
             }
             Input::Paste(text) => {
                 self.screen.scroll_to_end();
-                return keys::paste(&text, modes);
+                return self.paste(&text);
             }
             Input::Resize(size) => self.screen.resize(size),
             Input::Focus(focused) => return self.screen.focus(focused).to_vec(),

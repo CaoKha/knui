@@ -44,15 +44,6 @@ use settings::Settings;
 use shell::{Ask, State};
 use web::Web;
 
-/// What programs in terminals need to reach this login's display, sound and keys.
-const SESSION: [&str; 5] = [
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "XAUTHORITY",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "SSH_AUTH_SOCK",
-];
-
 fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
     let key = match event.key {
         rune::Key::Command(letter) => Key::Char(letter.to_ascii_uppercase()),
@@ -112,10 +103,7 @@ fn main() -> anyhow::Result<()> {
         env::var_os("DISPLAY").is_some(),
         "Knui needs an X11 display, such as XWayland"
     );
-    let session = SESSION
-        .iter()
-        .filter_map(|name| Some((name.to_string(), env::var(name).ok()?)))
-        .collect();
+    let session = knui_core::session();
     for wayland in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"] {
         // Chromium can only put a page in another program's window on X11, so that is what Rune must use.
         // SAFETY: no other thread has started.

@@ -7,7 +7,7 @@ use std::mem::take;
 
 use crate::project::{name, project};
 use crate::wire;
-use crate::{Layout, PaneId, Space, State, Terminal};
+use crate::{Layout, Pane, PaneId, Space, State, Terminal};
 
 pub struct Workspace {
     layout: Layout,
@@ -88,22 +88,11 @@ impl Workspace {
             && !self.layout.terminals().any(|(pane, ..)| starts(pane))
     }
 
-    /// These are all terminals of the server. A running program without a pane gets one, and is never just
-    /// ended: the layout can be lost.
+    /// These are all terminals of the server.
     pub(crate) fn connected(&mut self, terminals: Vec<(PaneId, wire::Terminal)>) {
         self.link = Link::Unsaved;
         let mut before = take(&mut self.terminals);
         for (pane, known) in terminals {
-            let has_place =
-                self.layout.pane(pane).is_some() || self.layout.closing().contains(&pane);
-            match known.state {
-                _ if has_place => {}
-                State::Starting | State::Running { .. } => {
-                    let (command, folder) = (known.command.clone(), known.folder.clone());
-                    self.change().adopt(pane, command, folder);
-                }
-                State::Ended { .. } | State::Failed(_) => self.change().remove(pane),
-            }
             if let Some(terminal) = before.remove(&pane) {
                 self.terminals.insert(pane, terminal);
             }
@@ -128,13 +117,23 @@ impl Workspace {
         }
     }
 
-    /// A pane goes when its program ends well. A shell always does when it ends by itself, as its code is
-    /// that of the last command.
+    /// A terminal without a pane gets one, and is never just ended: a script can have started it, or the
+    /// layout can be lost. A pane goes when its program ends well, or when a script ended it. A shell always
+    /// does when it ends by itself, as its code is that of the last command.
     fn update(&mut self, pane: PaneId, known: wire::Terminal) {
-        if let State::Ended { code: Some(code) } = known.state
-            && let Some(open) = self.layout.pane(pane)
-            && (open.command.is_empty() || code == 0)
-        {
+        if self.layout.pane(pane).is_none() && !self.layout.closing().contains(&pane) {
+            let (command, folder) = (known.command.clone(), known.folder.clone());
+            self.change().adopt(pane, command, folder);
+        }
+        let ends_well = |open: &Pane| match known.state {
+            State::Ended { code: Some(code) } => open.command.is_empty() || code == 0,
+            State::Killed => true,
+            State::Ended { code: None }
+            | State::Starting
+            | State::Running { .. }
+            | State::Failed(_) => false,
+        };
+        if self.layout.pane(pane).is_some_and(ends_well) {
             self.change().close(pane);
         }
         match self.terminals.get_mut(&pane) {
@@ -339,6 +338,7 @@ mod tests {
             let status = Some(Status {
                 activity,
                 app: None,
+                message: None,
             });
             wire::Terminal {
                 status,
@@ -371,6 +371,48 @@ mod tests {
             .change()
             .open_space("a".into(), "/".into(), agent());
         assert_eq!(new, PaneId(7), "or its program would never start");
+    }
+
+    #[test]
+    fn what_a_script_starts_gets_a_pane_and_leaves_what_shows() {
+        let of = |state| wire::Terminal {
+            command: agent(),
+            folder: "/tmp".into(),
+            ..terminal(state)
+        };
+        let ids = |workspace: &Workspace| -> Vec<u32> {
+            workspace.layout().panes().map(|pane| pane.id.0).collect()
+        };
+        let mut workspace = Workspace::new(Layout::default());
+        workspace.connected(Vec::new());
+        let mine = workspace
+            .change()
+            .open_space("mine".into(), "/".into(), Vec::new());
+        let [first, second, bad, good] =
+            [0, 1, 2, 3].map(|at| PaneId(PaneId::FIRST_OF_SCRIPTS.0 + at));
+        workspace.changed(vec![
+            (first, Some(of(State::Starting))),
+            (second, Some(of(State::Running { pid: 7 }))),
+            (bad, Some(of(State::Failed("why".into())))),
+            (good, Some(of(State::Ended { code: Some(0) }))),
+        ]);
+        let layout = workspace.layout();
+        assert_eq!(ids(&workspace), [mine.0, first.0, second.0, bad.0]);
+        assert_eq!(layout.closing(), [good]);
+        assert_eq!(layout.shown_space().unwrap().focused(), mine);
+        let [_, space] = layout.spaces() else {
+            panic!("they have a space each");
+        };
+        assert_eq!((&*space.name, space.focused()), ("tmp", first));
+        assert_eq!(layout.pane(second).unwrap().command, agent());
+
+        workspace.changed(vec![(first, Some(of(State::Killed)))]);
+        assert_eq!(ids(&workspace), [mine.0, second.0, bad.0]);
+        // The numbers of the app go on where they were, also after it was closed.
+        let layout = serde_json::from_str(&workspace.next_save().unwrap()).unwrap();
+        let mut workspace = Workspace::new(layout);
+        let next = workspace.change().open_tab(mine, Vec::new());
+        assert_eq!(next, Some(PaneId(mine.0 + 1)));
     }
 
     #[test]

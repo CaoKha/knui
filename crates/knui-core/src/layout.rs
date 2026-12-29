@@ -7,12 +7,24 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::project::{name, project};
+
 /// What a pane keeps of its split at least.
 const LEAST_SHARE: f32 = 0.1;
 
 /// Never used twice, also not after its pane or page is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PaneId(pub u32);
+
+impl PaneId {
+    /// From here on they are for terminals that scripts start. The server gives these numbers, and the app
+    /// the ones below, so they can't both give the same.
+    pub(crate) const FIRST_OF_SCRIPTS: Self = Self(1 << 31);
+
+    pub(crate) fn is_of_script(self) -> bool {
+        self >= Self::FIRST_OF_SCRIPTS
+    }
+}
 
 /// A terminal.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,7 +210,8 @@ impl TryFrom<Saved> for Layout {
             .chain(layout.pages().map(|page| page.id))
             .chain(layout.closing.iter().copied())
         {
-            if id.0 >= next || !seen.insert(id) {
+            let is_given = id.0 < next || id.is_of_script();
+            if !is_given || !seen.insert(id) {
                 return Err(BadLayout::Pane(id));
             }
         }
@@ -830,22 +843,25 @@ impl Layout {
         }
     }
 
-    /// Takes in a terminal that runs but has no pane, after this document was lost.
+    /// Takes in a terminal that has no pane: a script started it, or this document was lost. It gets a tab
+    /// in the space of its folder, or else a space. What shows stays.
     pub fn adopt(&mut self, id: PaneId, command: Vec<String>, folder: String) {
-        self.next = self.next.max(id.0.saturating_add(1));
+        if !id.is_of_script() {
+            self.next = self.next.max(id.0.saturating_add(1));
+        }
+        let tab = Tab::with(Node::Pane(Pane::new(id, command)));
+        let mut spaces = self.spaces.iter_mut();
+        if let Some(space) = spaces.find(|space| space.folder == folder) {
+            space.tabs.push(tab);
+            return;
+        }
         self.spaces.push(Space {
-            name: "Recovered".to_owned(),
+            name: name(project(Path::new(&folder))),
             folder,
-            tabs: vec![Tab::with(Node::Pane(Pane::new(id, command)))],
+            tabs: vec![tab],
             shown: 0,
             panel: Panel::default(),
         });
-    }
-
-    /// Has a terminal removed that has no pane and has ended. No pane gets its number.
-    pub(crate) fn remove(&mut self, id: PaneId) {
-        self.next = self.next.max(id.0.saturating_add(1));
-        self.closing.push(id);
     }
 
     /// The program of a closed terminal is gone.

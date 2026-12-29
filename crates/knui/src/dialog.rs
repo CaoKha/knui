@@ -319,7 +319,7 @@ impl State {
         let terminals = panes(space).filter_map(|pane| workspace.terminal(pane));
         let shells = terminals.filter_map(|terminal| match terminal.known.state {
             Runs::Running { pid } => Some(pid),
-            Runs::Starting | Runs::Ended { .. } | Runs::Failed(_) => None,
+            Runs::Starting | Runs::Ended { .. } | Runs::Failed(_) | Runs::Killed => None,
         });
         let (folder, shells) = (space.folder().to_owned(), shells.collect());
         let ticket = self.worktrees.ask(Question::Loss { folder, shells });

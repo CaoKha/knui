@@ -50,6 +50,8 @@ pub(super) enum Note<'a> {
     Answered,
     /// A new server reads this. If that is noted often, it makes the server crash.
     Read,
+    /// The message of its status, which is in no snapshot and not in [`Note::Is`].
+    Says(Cow<'a, str>),
 }
 
 /// What a new server finds.
@@ -254,6 +256,7 @@ mod tests {
             status: Some(Status {
                 activity: Activity::Working,
                 app: Some("app".into()),
+                message: Some("not saved".into()),
             }),
             title: "title".into(),
             foreground: Some(Foreground {

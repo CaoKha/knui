@@ -27,7 +27,9 @@ use anyhow::{Context, bail};
 use rustix::event::PollFlags;
 
 use crate::launch;
-use crate::wire::{self, FromApp, Hello, State, Terminal, Terminals, ToApp};
+use crate::wire::{
+    self, Ask, FromApp, Hello, Known, Life, Run, Script, State, Terminal, Terminals, ToApp,
+};
 use crate::{Palette, PaneId, Size};
 use keeper::Keep;
 use link::Link;
@@ -52,6 +54,8 @@ struct Server {
     /// None until the first app is there. Nothing starts before that.
     start: Option<Start>,
     app: Option<App>,
+    /// The panes whose program the user wants to start again.
+    again: BTreeSet<PaneId>,
     /// Who looks at a pane that has no terminal yet.
     early: BTreeMap<PaneId, (Link, Size)>,
     /// Connections that didn't say yet what they are for.
@@ -83,6 +87,8 @@ enum Event {
     Is(PaneId, Terminal),
     /// The terminal is closed.
     Gone(PaneId),
+    /// A script has to get what is left of its answer.
+    Answered(Link),
 }
 
 /// Runs until something kills it.
@@ -132,6 +138,7 @@ pub fn serve() -> anyhow::Result<()> {
         terminals: BTreeMap::new(),
         start: None,
         app: None,
+        again: BTreeSet::new(),
         early: BTreeMap::new(),
         unknown: Vec::new(),
     };
@@ -151,11 +158,19 @@ impl Server {
     fn go_on(&mut self, kept: Vec<(PaneId, keeper::Kept)>) -> io::Result<()> {
         for (pane, kept) in kept {
             let runner = runner::start(pane, Origin::Kept(kept), self.post.clone())?;
-            self.terminals.insert(pane, Entry::new(runner));
+            let entry = Entry::new(runner, Terminal::default());
+            self.terminals.insert(pane, entry);
         }
         while self.terminals.values().any(Entry::is_starting) {
             wait(&[Some(self.events.watch())], None)?;
             self.follow();
+        }
+        let scripts: Vec<PaneId> = self.store.scripts().keys().copied().collect();
+        for pane in scripts {
+            if !self.terminals.contains_key(&pane) {
+                // Nobody told how it ended.
+                self.store.script_is_over(pane, None);
+            }
         }
         Ok(())
     }
@@ -180,13 +195,15 @@ impl Server {
         let [new, events, app, unknown @ ..] = &ready[..] else {
             unreachable!("it tells of each file");
         };
+        // Before the terminals add more.
+        let links = mem::take(&mut self.unknown);
         if *events {
             self.follow();
         }
         if *app {
             self.hear();
         }
-        for (link, ready) in mem::take(&mut self.unknown).into_iter().zip(unknown) {
+        for (link, ready) in links.into_iter().zip(unknown) {
             if *ready {
                 self.meet(link);
             } else {
@@ -230,6 +247,7 @@ impl Server {
                 // Until it is read.
                 self.unknown.push(link);
             }
+            Ok(Some(Hello::Ask(ask))) => self.answer(link, ask),
             Ok(Some(Hello::App { session, palette })) => {
                 // The last app can have said more before it went.
                 self.hear();
@@ -256,6 +274,115 @@ impl Server {
         }
     }
 
+    /// Does what a script asks for.
+    fn answer(&mut self, mut link: Link, ask: Ask) {
+        match ask {
+            Ask::Run(run) => link.send(&self.run(run)),
+            Ask::List => link.send(&Ok::<_, String>(self.known())),
+            Ask::Kill(pane) => {
+                let killed = self.runner(pane).map(|runner| runner.send(Order::Kill));
+                link.send(&killed);
+            }
+            Ask::Send { pane, text, force } => match self.runner(pane) {
+                Ok(runner) => return runner.send(Order::Send { link, text, force }),
+                Err(why) => link.send(&Err::<(), _>(why)),
+            },
+            Ask::Read { pane, above } => match self.runner(pane) {
+                Ok(runner) => return runner.send(Order::Read { link, above }),
+                Err(why) => link.send(&Err::<(), _>(why)),
+            },
+        }
+        // Until it is read.
+        self.unknown.push(link);
+    }
+
+    fn runner(&self, pane: PaneId) -> Result<&Post<Order>, String> {
+        let entry = self.terminals.get(&pane);
+        let entry = entry.ok_or_else(|| format!("there is no terminal {}", pane.address()))?;
+        Ok(&entry.runner)
+    }
+
+    /// Starts a program for a script. It has no pane until an app gives it one.
+    fn run(&mut self, run: Run) -> Result<PaneId, String> {
+        self.store.is_free(&run.name)?;
+        let layout = &self.saved.layout;
+        let panes = layout.panes().map(|pane| pane.id);
+        let used = panes.chain(layout.closing().iter().copied());
+        let used = used.chain(self.terminals.keys().copied());
+        let used = used.chain(self.store.scripts().keys().copied());
+        let last = used.max().filter(|last| last.is_of_script());
+        let pane = last.map_or(PaneId::FIRST_OF_SCRIPTS, |last| PaneId(last.0 + 1));
+        // First, as a terminal that a new server finds needs its name.
+        let script = Script {
+            name: run.name,
+            labels: run.labels,
+            folder: run.folder.clone(),
+            life: Life::Runs,
+        };
+        self.store.add_script(pane, script);
+        let palette = self.start.as_ref().map(|start| start.palette.clone());
+        let palette = palette.unwrap_or_default();
+        match self.open(pane, &run.command, &run.folder, Ok(&run.session), palette) {
+            Ok(entry) => {
+                self.terminals.insert(pane, entry);
+                Ok(pane)
+            }
+            Err(error) => {
+                self.store.script_is_over(pane, None);
+                Err(error.to_string())
+            }
+        }
+    }
+
+    /// Each terminal, and each script whose terminal is gone.
+    fn known(&self) -> Vec<Known<'_>> {
+        let scripts = self.store.scripts();
+        let panes: BTreeSet<PaneId> = self
+            .terminals
+            .keys()
+            .chain(scripts.keys())
+            .copied()
+            .collect();
+        let known = panes.into_iter().map(|pane| {
+            let terminal = self.terminals.get(&pane).map(|entry| &entry.terminal);
+            let status = terminal.and_then(|terminal| terminal.status.as_ref());
+            Known {
+                pane,
+                script: scripts.get(&pane).map(Cow::Borrowed),
+                terminal: terminal.map(Cow::Borrowed),
+                message: status.and_then(|status| status.message.as_deref().map(Cow::from)),
+            }
+        });
+        known.collect()
+    }
+
+    /// Makes a terminal. Its program gets the variables of `session`, or doesn't start for the reason there.
+    fn open(
+        &self,
+        pane: PaneId,
+        command: &[String],
+        folder: &str,
+        session: Result<&BTreeMap<String, String>, String>,
+        palette: Palette,
+    ) -> io::Result<Entry> {
+        let keep = self.systemd.as_ref();
+        let keep = keep.map(|systemd| Keep::new(systemd, pane));
+        let terminal = Terminal {
+            command: command.to_vec(),
+            folder: folder.to_owned(),
+            ..Terminal::default()
+        };
+        let origin = Origin::New(Box::new(New {
+            terminal: terminal.clone(),
+            command: session
+                .and_then(|session| program::command(command, folder, session, keep.as_ref())),
+            palette,
+            keep,
+        }));
+        let runner = runner::start(pane, origin, self.post.clone())?;
+        Ok(Entry::new(runner, terminal))
+    }
+
     fn paint(&self, palette: &Palette) {
         for entry in self.terminals.values() {
             entry.runner.send(Order::Paint(palette.clone()));
@@ -280,8 +407,9 @@ impl Server {
                 FromApp::Restart(pane) => {
                     // Its pane is still in the layout, so it starts again once it is gone.
                     if let Some(entry) = self.terminals.get_mut(&pane)
-                        && entry.is_over()
+                        && entry.terminal.is_over()
                     {
+                        self.again.insert(pane);
                         entry.close();
                     }
                 }
@@ -312,10 +440,20 @@ impl Server {
                 if let Some(folder) = terminal.shell_folder() {
                     self.store.visit(pane, folder);
                 }
+                if terminal.is_over() {
+                    self.store.script_is_over(pane, terminal.code());
+                }
                 entry.terminal = terminal;
                 Some(pane)
             }
-            Event::Gone(pane) => self.terminals.remove(&pane).map(|_| pane),
+            Event::Gone(pane) => {
+                self.store.script_is_over(pane, None);
+                self.terminals.remove(&pane).map(|_| pane)
+            }
+            Event::Answered(link) => {
+                self.unknown.push(link);
+                None
+            }
         };
         if let Some(app) = &mut self.app {
             app.changed.extend(changed);
@@ -333,33 +471,30 @@ impl Server {
             if self.terminals.contains_key(&pane) {
                 continue;
             }
+            // Nothing but the user starts the program of a script again, as its first words can be a task.
+            let is_wanted = self.again.remove(&pane);
+            let session = if !pane.is_of_script() {
+                Ok(&start.session)
+            } else if is_wanted {
+                self.store.script_runs(pane).map(|()| &start.session)
+            } else {
+                Err("it ended with the computer or with knui-server".to_owned())
+            };
             // The user's shell opens where the last one was, also after the computer was off. An agent
             // must not work in another folder than its own.
             let folder = match command {
                 [] => self.store.last(pane).unwrap_or_else(|| nearest(folder)),
                 _ => folder,
             };
-            let keep = self.systemd.as_ref();
-            let keep = keep.map(|systemd| Keep::new(systemd, pane));
-            let origin = Origin::New(Box::new(New {
-                terminal: Terminal {
-                    command: command.to_vec(),
-                    folder: folder.to_owned(),
-                    ..Terminal::default()
-                },
-                command: program::command(command, folder, &start.session, keep.as_ref()),
-                palette: start.palette.clone(),
-                keep,
-            }));
-            let runner = match runner::start(pane, origin, self.post.clone()) {
-                Ok(runner) => runner,
+            let palette = start.palette.clone();
+            let entry = match self.open(pane, command, folder, session, palette) {
+                Ok(entry) => entry,
                 Err(error) => {
                     // The next event tries it again.
                     eprintln!("knui-server: can't start {pane:?}: {error}");
                     continue;
                 }
             };
-            let entry = Entry::new(runner);
             if let Some((link, size)) = self.early.remove(&pane) {
                 entry.runner.send(Order::Show(link, size));
             }
@@ -411,9 +546,9 @@ fn nearest(folder: &str) -> &str {
 }
 
 impl Entry {
-    fn new(runner: Post<Order>) -> Self {
+    fn new(runner: Post<Order>, terminal: Terminal) -> Self {
         Self {
-            terminal: Terminal::default(),
+            terminal,
             runner,
             closing: false,
         }
@@ -422,11 +557,6 @@ impl Entry {
     /// Its thread has said nothing yet.
     fn is_starting(&self) -> bool {
         self.terminal.state == State::Starting
-    }
-
-    /// Whether nothing runs in it.
-    fn is_over(&self) -> bool {
-        matches!(self.terminal.state, State::Ended { .. } | State::Failed(_))
     }
 
     fn close(&mut self) {

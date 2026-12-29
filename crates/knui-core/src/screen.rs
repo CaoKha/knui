@@ -294,6 +294,23 @@ impl Screen {
         self.selection.as_ref()?.text(&self.terminal)
     }
 
+    /// What is on it and in so many lines above it, without the blank lines at the end.
+    pub(crate) fn text(&self, above: usize) -> String {
+        let (top, size) = (self.terminal.top(), self.terminal.size());
+        let start = top.number.saturating_sub(above as u64);
+        let spot = |number, column, right_half| Spot {
+            line: LineId { number, ..top },
+            column,
+            right_half,
+        };
+        let from = spot(start.max(self.terminal.first().number), 0, false);
+        let end = top.number + u64::from(size.rows()) - 1;
+        let to = spot(end, size.columns() - 1, true);
+        let all = Selection::new(Reach::Characters, from, to, &self.terminal);
+        let text = all.text(&self.terminal).unwrap_or_default();
+        text.trim_end().to_owned()
+    }
+
     /// What changed since the last time.
     pub(crate) fn frame(&mut self) -> Frame {
         self.follow();
@@ -688,6 +705,16 @@ mod tests {
         assert_eq!(write(&mut screen, b"\x1b[>31u\x1b[?u"), "\x1b[?1u");
         write(&mut screen, b"\x1b]52;c;aGVsbG8=\x07");
         assert_eq!(screen.take_copied().as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn a_script_reads_whole_lines_and_no_blank_end() {
+        let mut screen = Screen::new(Size::new(4, 3), palette());
+        assert_eq!(screen.text(9), "");
+        write(&mut screen, b"one\r\ntwo\r\n\r\nabcdef\r\n");
+        assert_eq!(screen.text(0), "abcdef");
+        assert_eq!(screen.text(2), "two\n\nabcdef");
+        assert_eq!(screen.text(usize::MAX), "one\ntwo\n\nabcdef");
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! What a program says it is doing, with the Program Status Protocol:
 //! `OSC 7501 ; state=working:app=claude-code ST`.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 
 /// The answer for a program that asks whether anybody listens.
@@ -22,6 +24,9 @@ pub struct Status {
     pub activity: Activity,
     /// The program that says it, by its own name.
     pub app: Option<String>,
+    /// More about it, in its own words. Not part of what is saved, which had none of it at first.
+    #[serde(skip)]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +38,8 @@ pub enum Report {
 
 impl Report {
     const LONGEST_NAME: usize = 32;
+    /// In bytes.
+    const LONGEST_MESSAGE: usize = 2048;
 
     /// `None` for one that makes no sense, and for one with an `id`, which is only about a part of what the
     /// program does.
@@ -63,7 +70,17 @@ impl Report {
         Some(Self::Status(Status {
             activity,
             app: app.map(str::to_owned),
+            message: value("msg").and_then(|(_, message)| Self::message(message)),
         }))
+    }
+
+    /// It is in base64, as it can have a `:` too.
+    fn message(text: &str) -> Option<String> {
+        let message = String::from_utf8(BASE64.decode(text).ok()?).ok()?;
+        let is_good = !message.is_empty()
+            && message.len() <= Self::LONGEST_MESSAGE
+            && !message.contains(char::is_control);
+        is_good.then_some(message)
     }
 }
 

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use knui_terminal::Report;
 use rustix::event::PollFlags;
+use serde::Serialize;
 
 use super::Event;
 use super::keeper::{Keep, Keeper, Kept};
@@ -21,8 +22,8 @@ use super::memory::{Found, Note, Record, records};
 use super::post::{Inbox, Post, post, wait};
 use super::program::{self, Program};
 use crate::console::Console;
-use crate::wire::{FromView, State, Terminal};
-use crate::{Colour, Input, Palette, PaneId, Size};
+use crate::wire::{Activity, FromView, State, Terminal};
+use crate::{Colour, Input, Key, Mods, Palette, PaneId, Size};
 
 /// The size until somebody looks at it.
 const SIZE: Size = Size::new(80, 24);
@@ -43,6 +44,16 @@ const LEAVE: Duration = Duration::from_secs(2);
 /// How often to look whether all of that has ended.
 const LEFT: Duration = Duration::from_millis(10);
 
+/// How long the program must write nothing after a paste of a script, before Enter. Sooner, that can count as
+/// a part of the paste.
+const SETTLE: Duration = Duration::from_millis(100);
+/// The longest wait for that.
+const SETTLED: Duration = Duration::from_secs(2);
+/// How long a program can take after Enter to say what it does. Until then a script could take its last word
+/// for what it does with the text.
+const HEARD: Duration = Duration::from_secs(2);
+/// How long after the last key the user can still be typing something.
+const DRAFT: Duration = Duration::from_secs(60);
 /// How often a new server can try to read what the last one kept of a terminal. After that it is the reason
 /// why they crash.
 const TRIES: usize = 5;
@@ -55,6 +66,18 @@ pub(super) enum Order {
     Show(Link, Size),
     /// The colours of the app changed.
     Paint(Palette),
+    /// Of a script: see [`Ask`](crate::wire::Ask).
+    Send {
+        link: Link,
+        text: String,
+        force: bool,
+    },
+    Read {
+        link: Link,
+        above: usize,
+    },
+    /// Ends all that runs in it, but keeps the terminal.
+    Kill,
     /// Ends the program and forgets the terminal.
     Close,
 }
@@ -95,8 +118,32 @@ struct Runner {
     look: Option<Instant>,
     /// Until when no program has the terminal open.
     unused: Option<Instant>,
-    /// Until when the program can end by itself.
-    closing: Option<Instant>,
+    /// The text that a script sends.
+    sending: Option<Sending>,
+    /// Until when the user can still be typing something.
+    draft: Option<Instant>,
+    closing: Option<Closing>,
+}
+
+struct Sending {
+    link: Link,
+    force: bool,
+    step: Step,
+}
+
+enum Step {
+    /// It is pasted. Enter comes once the program is done with that, or at the latest time.
+    Pasted { enter: Instant, latest: Instant },
+    /// The script hears of it once the program says what it does, or then.
+    Entered { until: Instant },
+}
+
+/// All that runs in the terminal has to end.
+struct Closing {
+    /// Until when it can do that by itself.
+    until: Instant,
+    /// Whether the terminal is still there after that.
+    stays: bool,
 }
 
 /// What a new server needs, but for what happened since. [`Runner::save`] writes the same.
@@ -134,6 +181,8 @@ impl Runner {
             view: None,
             look: None,
             unused: None,
+            sending: None,
+            draft: None,
             closing: None,
         }
     }
@@ -210,7 +259,7 @@ impl Runner {
         });
         self.keeper = Some(keeper);
         let noted = match self.terminal.state {
-            State::Ended { .. } | State::Failed(_) => None,
+            State::Ended { .. } | State::Failed(_) | State::Killed => None,
             State::Running { pid } => Some(Some(pid)),
             State::Starting => Some(None),
         };
@@ -263,6 +312,11 @@ impl Runner {
                     self.console.take_report();
                     self.terminal = terminal.into_owned();
                 }
+                Record::Note(Note::Says(message)) => {
+                    if let Some(status) = &mut self.terminal.status {
+                        status.message = Some(message.into_owned());
+                    }
+                }
                 Record::Note(Note::Resized(size)) => {
                     self.console.handle(Input::Resize(size));
                 }
@@ -301,6 +355,17 @@ impl Runner {
         if let Some(keeper) = &mut self.keeper {
             keeper.save(&(self.console.save(), &self.terminal));
         }
+        self.note_message();
+    }
+
+    /// After each time that the terminal is saved, as its message isn't.
+    fn note_message(&mut self) {
+        let status = self.terminal.status.as_ref();
+        if let Some(message) = status.and_then(|status| status.message.as_deref())
+            && let Some(keeper) = &mut self.keeper
+        {
+            keeper.note(&Note::Says(message.into()));
+        }
     }
 
     /// The program has ended.
@@ -317,6 +382,7 @@ impl Runner {
             if let Some(keeper) = &mut self.keeper {
                 keeper.note(&Note::Is(Cow::Borrowed(&self.terminal)));
             }
+            self.note_message();
             self.tell();
         }
     }
@@ -335,7 +401,16 @@ impl Runner {
     /// Returns when the terminal is closed.
     fn serve(&mut self) -> io::Result<()> {
         let mut piece = vec![0; PIECE];
-        while self.closing.is_none() || self.is_used() {
+        loop {
+            if let Some(closing) = &self.closing
+                && !self.is_used()
+            {
+                if !closing.stays {
+                    return Ok(());
+                }
+                self.closing = None;
+                self.change(|terminal| terminal.state = State::Killed);
+            }
             while let Some(order) = self.pending.pop_front() {
                 self.obey(order);
             }
@@ -344,14 +419,16 @@ impl Runner {
                 self.look();
             }
             self.unused = self.unused.filter(|until| *until > now);
-            if self.closing.is_some_and(|until| until <= now) {
+            if let Some(closing) = &mut self.closing
+                && closing.until <= now
+            {
+                closing.until = now + LEAVE;
                 self.kill();
-                self.closing = Some(now + LEAVE);
             }
+            self.go_on_sending(now);
             self.show();
             self.wait(&mut piece)?;
         }
-        Ok(())
     }
 
     /// Waits for the next thing to happen, and does what it asks for.
@@ -360,9 +437,11 @@ impl Runner {
         let frame = view.filter(|view| view.ready);
         let frame = frame.and_then(|_| self.console.next_frame());
         // Nothing else tells when the last one ends.
-        let left = self.closing.filter(|_| self.program.is_none());
+        let closing = self.closing.as_ref().map(|closing| closing.until);
+        let left = closing.filter(|_| self.program.is_none());
         let left = left.map(|_| Instant::now() + LEFT);
-        let until = [self.look, self.closing, left, self.unused, frame];
+        let sending = self.sending.as_ref().map(|sending| sending.step.due());
+        let until = [self.look, closing, left, self.unused, frame, sending];
         let program = self.program.as_ref();
         let output = PollFlags::IN | unsent(&self.input);
         let ready = wait(
@@ -415,16 +494,135 @@ impl Runner {
                     self.console.paint(palette);
                 }
             }
-            Order::Close => {
-                if let Some(program) = &self.program {
-                    program.hang_up();
+            Order::Send { link, text, force } => {
+                // The last thing that the program wrote can be a question.
+                if self.look.is_some() {
+                    self.look();
                 }
-                if let Some(keeper) = &self.keeper {
-                    keeper.hang_up();
+                match self.refusal(&text, force) {
+                    Some(why) => self.reply::<()>(link, Err(why)),
+                    None => {
+                        let now = Instant::now();
+                        let (enter, latest) = (now + SETTLE, now + SETTLED);
+                        let step = Step::Pasted { enter, latest };
+                        self.sending = Some(Sending { link, force, step });
+                        self.give(self.console.paste(&text));
+                    }
                 }
-                self.closing = Some(Instant::now() + LEAVE);
+            }
+            Order::Read { link, above } => {
+                self.reply(link, Ok(self.console.text(above)));
+            }
+            Order::Kill => self.end_all(true),
+            Order::Close => self.end_all(false),
+        }
+    }
+
+    fn end_all(&mut self, stays: bool) {
+        if let Some(program) = &self.program {
+            program.hang_up();
+        }
+        if let Some(keeper) = &self.keeper {
+            keeper.hang_up();
+        }
+        // The user can close it while a script ends it, which can also ask more than once.
+        let closing = self.closing.get_or_insert(Closing {
+            until: Instant::now() + LEAVE,
+            stays,
+        });
+        closing.stays &= stays;
+    }
+
+    /// Why a script can't send this now.
+    fn refusal(&self, text: &str, force: bool) -> Option<String> {
+        let why = if self.program.is_none() {
+            "no program runs in it"
+        } else if self.sending.is_some() {
+            "another text is on its way to it"
+        } else if force {
+            return None;
+        } else if let Some(why) = self.use_of_user() {
+            why
+        } else if text.contains('\n') && !self.console.knows_pastes() {
+            "its program would take each line for one that ends with Enter"
+        } else {
+            return None;
+        };
+        Some(why.to_owned())
+    }
+
+    fn is_blocked(&self) -> bool {
+        let status = self.terminal.status.as_ref();
+        status.is_some_and(|status| status.activity == Activity::Blocked)
+    }
+
+    /// Why Enter is for the user to press now.
+    fn use_of_user(&self) -> Option<&'static str> {
+        if self.is_blocked() {
+            Some("its program waits for an answer of the user")
+        } else if self.draft.is_some_and(|until| until > Instant::now()) {
+            Some("the user types something in it")
+        } else {
+            None
+        }
+    }
+
+    /// Presses Enter after what a script pasted, and then tells the script.
+    fn go_on_sending(&mut self, now: Instant) {
+        if !self.input.is_empty() {
+            self.settle(now);
+        }
+        let Some(sending) = self.sending.take_if(|sending| sending.step.due() <= now) else {
+            return;
+        };
+        if let Step::Pasted { .. } = sending.step {
+            if self.program.is_none() {
+                return self.reply::<()>(sending.link, Err("its program has ended".to_owned()));
+            }
+            // It can have asked something since the paste.
+            if self.look.is_some() {
+                self.look();
+            }
+            if !sending.force
+                && let Some(why) = self.use_of_user()
+            {
+                let why = format!("the text is in its input, but without Enter: {why}");
+                return self.reply::<()>(sending.link, Err(why));
+            }
+            self.give(self.console.enter());
+            // One that works already takes the text later.
+            let status = self.terminal.status.as_ref();
+            if status.is_none_or(|status| status.activity != Activity::Working) {
+                let step = Step::Entered { until: now + HEARD };
+                self.sending = Some(Sending { step, ..sending });
+                return;
             }
         }
+        self.reply(sending.link, Ok(()));
+    }
+
+    /// The program is still busy with what a script pasted.
+    fn settle(&mut self, now: Instant) {
+        if let Some(sending) = &mut self.sending
+            && let Step::Pasted { enter, .. } = &mut sending.step
+        {
+            *enter = now + SETTLE;
+        }
+    }
+
+    /// It is known what the program does now, or it ended.
+    fn heard(&mut self) {
+        if let Some(sending) = &mut self.sending
+            && let Step::Entered { until } = &mut sending.step
+        {
+            *until = Instant::now();
+        }
+    }
+
+    /// The server keeps the connection until the script has read this.
+    fn reply<T: Serialize>(&self, mut link: Link, answer: Result<T, String>) {
+        link.send(&answer);
+        self.server.send(Event::Answered(link));
     }
 
     /// Nobody looks at it any more.
@@ -440,7 +638,21 @@ impl Runner {
         }
         while let Some(view) = &mut self.view {
             match view.link.next() {
-                Ok(Some(FromView::Input(input))) => self.handle(input),
+                Ok(Some(FromView::Input(input))) => {
+                    match &input {
+                        Input::Key(Key::Enter, mods) if *mods == Mods::default() => {
+                            self.draft = None;
+                        }
+                        // They answer or interrupt it.
+                        Input::Key(Key::Escape, _) => {}
+                        Input::Key(_, mods) if mods.ctrl => {}
+                        Input::Key(..) | Input::Paste(_) if !self.is_blocked() => {
+                            self.draft = Some(Instant::now() + DRAFT);
+                        }
+                        _ => {}
+                    }
+                    self.handle(input);
+                }
                 Ok(Some(FromView::Taken)) => view.ready = true,
                 Ok(None) => break,
                 Err(_) => self.leave(),
@@ -466,6 +678,10 @@ impl Runner {
             }
         }
         let bytes = self.console.handle(input);
+        self.give(bytes);
+    }
+
+    fn give(&mut self, bytes: Vec<u8>) {
         self.input.extend(bytes);
         self.answer();
         self.write();
@@ -513,6 +729,7 @@ impl Runner {
             }
         };
         self.unused = None;
+        self.settle(Instant::now());
         let mut rest = &piece[..count];
         if let Some(keeper) = &mut self.keeper {
             keeper.output(rest);
@@ -543,9 +760,14 @@ impl Runner {
             return;
         };
         let code = program.code();
+        self.heard();
+        // Until all that it started has ended too.
+        let is_killed = self.closing.as_ref().is_some_and(|closing| closing.stays);
         self.change(|terminal| {
             (terminal.status, terminal.foreground) = (None, None);
-            terminal.state = State::Ended { code };
+            if !is_killed {
+                terminal.state = State::Ended { code };
+            }
         });
         self.let_go();
         self.console.end(ENDED.to_owned());
@@ -555,6 +777,10 @@ impl Runner {
     fn look(&mut self) {
         self.look = None;
         let (title, report) = (self.console.take_title(), self.console.take_report());
+        // One that says nothing about itself can have started another program.
+        if report.is_some() || self.terminal.status.is_none() {
+            self.heard();
+        }
         let program = self.program.as_ref();
         let (own, front) = (
             program.map(Program::pid),
@@ -583,16 +809,25 @@ impl Runner {
     }
 }
 
+impl Step {
+    fn due(&self) -> Instant {
+        match *self {
+            Self::Pasted { enter, latest } => enter.min(latest),
+            Self::Entered { until } => until,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
 
     use super::*;
+    use crate::News;
     use crate::server::memory::Memory;
     use crate::server::systemd::Systemd;
     use crate::wire;
-    use crate::{Key, Mods, News};
 
     fn snapshot(text: &str) -> Vec<u8> {
         let mut console = Console::new(SIZE, Palette::default());

@@ -350,12 +350,14 @@ fn a_title_is_told_once() {
 
 #[test]
 fn a_program_reports_what_it_is_doing() {
-    let status = |activity, app: Option<&str>| {
+    let says = |activity, app: Option<&str>, message: Option<&str>| {
         Some(Report::Status(Status {
             activity,
             app: app.map(str::to_owned),
+            message: message.map(str::to_owned),
         }))
     };
+    let status = |activity, app| says(activity, app, None);
     let long = format!("state=idle:app={}", "a".repeat(33));
     for (report, expected) in [
         (
@@ -367,6 +369,13 @@ fn a_program_reports_what_it_is_doing() {
             status(Activity::Blocked, None),
         ),
         ("app=:state=done", status(Activity::Done, None)),
+        // "tests: still running", and then what is none.
+        (
+            "state=working:app=pi:msg=dGVzdHM6IHN0aWxsIHJ1bm5pbmc=",
+            says(Activity::Working, Some("pi"), Some("tests: still running")),
+        ),
+        ("state=done:msg=still running", status(Activity::Done, None)),
+        ("state=done:msg=", status(Activity::Done, None)),
         ("app=a b:state=error", status(Activity::Error, None)),
         (&long, None),
         ("state=done;junk", None),
@@ -392,6 +401,7 @@ fn the_last_report_that_makes_sense_counts() {
     let done = Status {
         activity: Activity::Done,
         app: None,
+        message: None,
     };
     assert_eq!(terminal.take_report(), Some(Report::Status(done)));
     assert_eq!(terminal.take_report(), None);

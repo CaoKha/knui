@@ -29,7 +29,7 @@ pub struct Terminal {
     pub rows: BTreeMap<u16, Row>,
     copied: Option<String>,
     pub ended: Option<String>,
-    frames: u32,
+    pub frames: u32,
 }
 
 pub fn waker() -> (Arc<dyn Fn() + Send + Sync>, Receiver<()>) {
