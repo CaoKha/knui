@@ -1063,7 +1063,8 @@ def tabs(pointer):
     seen = [new_space(act) for act in (press_plus, lambda: pointer.key(CTRL, SHIFT, ord("n")))]
     check(f"the + of the spaces and its keys open one where the shell is, with the keyboard: {seen}",
           seen == [(["first", "third", "third"], str(third / "inside"), 2)] * 2)
-    pointer.type("sh -c 'cd /usr; exec sleep 100'")
+    # The server looks where a program is after it wrote something.
+    pointer.type("sh -c 'cd /usr; echo there; exec sleep 100'")
     pointer.key(ENTER)
     time.sleep(1.5)
     seen = new_space(press_plus)
