@@ -85,15 +85,51 @@ fn activity(terminal: &wire::Terminal) -> Option<Activity> {
     Some(terminal.status.as_ref()?.activity)
 }
 
-/// The names of the programs that a shell started and that still run, or are stopped.
+/// The names of the programs that a shell started and that still run, or are stopped. Those that detached
+/// themselves from it end with the terminal too. What a program started goes without saying.
 fn jobs(shell: u32) -> Vec<String> {
-    let jobs = fs::read_to_string(format!("/proc/{shell}/task/{shell}/children"));
-    let jobs = jobs.unwrap_or_default();
-    let names = jobs.split_whitespace().filter_map(|job| {
+    let children = fs::read_to_string(format!("/proc/{shell}/task/{shell}/children"));
+    let children = numbers(&children.unwrap_or_default());
+    let all = in_scope(shell);
+    let is_detached =
+        |id: &u32| *id != shell && parent(*id).is_some_and(|parent| !all.contains(&parent));
+    let detached = all.iter().copied().filter(is_detached);
+    let names = children.into_iter().chain(detached).filter_map(|job| {
         let name = fs::read_to_string(format!("/proc/{job}/comm")).ok()?;
         Some(name.trim_end().to_owned())
     });
     names.collect()
+}
+
+/// The processes in the scope that the server made for the terminal of a shell. There is none without
+/// systemd: then the shell is among other programs.
+fn in_scope(shell: u32) -> Vec<u32> {
+    let group = fs::read_to_string(format!("/proc/{shell}/cgroup")).unwrap_or_default();
+    let group = group.trim_end().strip_prefix("0::");
+    let group = group.filter(|group| is_of_terminal(group, &wire::session()));
+    let all = group.map(|group| fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.procs")));
+    numbers(&all.and_then(Result::ok).unwrap_or_default())
+}
+
+/// Whether this is the scope of a terminal, such as `knui-<pane>-<time>.scope`.
+fn is_of_terminal(group: &str, session: &str) -> bool {
+    let name = group.rsplit('/').next().unwrap_or_default();
+    let name = name.strip_suffix(".scope");
+    let name = name.and_then(|name| name.strip_prefix(session)?.strip_prefix('-'));
+    let pane = name.and_then(|name| name.split_once('-'));
+    pane.is_some_and(|(pane, _)| pane.parse::<u64>().is_ok())
+}
+
+fn parent(process: u32) -> Option<u32> {
+    let about = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+    // The name before it is in brackets, and can have some of its own.
+    let (_, about) = about.rsplit_once(')')?;
+    about.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn numbers(said: &str) -> Vec<u32> {
+    let numbers = said.split_whitespace();
+    numbers.filter_map(|number| number.parse().ok()).collect()
 }
 
 #[cfg(test)]
@@ -101,6 +137,21 @@ mod tests {
     use crate::wire::Foreground;
 
     use super::*;
+
+    #[test]
+    fn only_the_scope_of_a_terminal_is_one() {
+        let slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
+        let is_one = |name: &str| is_of_terminal(&format!("{slice}/{name}"), "knui");
+        assert!(is_one("knui-11-18f56379d3f82814.scope"));
+        for name in [
+            "app-knui-11-1.scope",
+            "knui-server.service",
+            "knui-test-11.scope",
+            "vte-spawn-1.scope",
+        ] {
+            assert!(!is_one(name), "{name}");
+        }
+    }
 
     #[test]
     fn only_a_shell_that_waits_is_not_at_work() {

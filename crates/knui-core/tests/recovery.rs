@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use std::{fs, mem, thread};
 
 use app::{App, is_alive, shell, view, wait_for_file, words};
-use exercise::{PATIENCE, SIZE, exercise};
+use exercise::{PATIENCE, SIZE, exercise, palette, waker};
 use knui_core::wire::{self, Activity, FromApp, State};
-use knui_core::{Input, Key, Layout, Mods, PaneId, Place, launch};
+use knui_core::{Core, Input, Key, Layout, Mods, PaneId, Place, launch};
 use service::{Random, Service, kill, systemctl, wait_until};
 
 const ROUNDS: u32 = 90;
@@ -213,6 +213,50 @@ fn closing(service: &Service, folder: &Path) {
     app.close(pane);
     assert!(!is_alive(left));
     println!("PASS: what a program left behind only ends with its pane");
+}
+
+/// The app asks before it closes a space with these.
+fn names_what_ends(folder: &Path, program: &Path) {
+    let (wake, woken) = waker();
+    let mut core = Core::start(program.into(), BTreeMap::new(), palette(), wake);
+    let wait_for = |core: &mut Core, is_there: &dyn Fn(&Core) -> bool| {
+        while !is_there(core) {
+            woken.recv_timeout(PATIENCE).unwrap();
+            core.update();
+        }
+    };
+    wait_for(&mut core, &|core| core.workspace().is_some());
+    let layout = core.workspace_mut().unwrap().change();
+    let pane = layout.open_space("s".into(), folder.to_str().unwrap().into(), Vec::new());
+    core.update();
+    let at_work = |core: &Core| {
+        let workspace = core.workspace().unwrap();
+        workspace.at_work(workspace.layout().space_of(pane).unwrap())
+    };
+    let is_ready =
+        |core: &Core| core.workspace().unwrap().is_running(pane) && at_work(core).is_empty();
+    wait_for(&mut core, &is_ready);
+    let terminal = view(pane, SIZE);
+    terminal.run("sh -c 'sleep 60; :' & setsid --fork tail -f /dev/null; echo > detached");
+    wait_for_file(&folder.join("detached"));
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        core.update();
+        let mut names = at_work(&core);
+        names.sort();
+        if names == ["sh", "tail"] {
+            break;
+        }
+        assert!(Instant::now() < deadline, "at work: {names:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    core.workspace_mut().unwrap().change().close_space(pane);
+    core.update();
+    wait_for(&mut core, &|core| {
+        core.workspace().unwrap().layout().closing().is_empty()
+    });
+    core.quit();
+    println!("PASS: a program that detached itself is named before its space closes");
 }
 
 /// A shell in a folder whose name is no text, such as from an old archive.
@@ -445,6 +489,7 @@ fn main() {
     without_a_pane(&service, &folder);
     broken(&service, &folder);
     odd_folder(&service, &folder);
+    names_what_ends(&folder, &program);
     update(&service, &folder, &program);
     random_kills(&service, &folder);
 }
