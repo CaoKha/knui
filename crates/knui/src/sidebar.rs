@@ -12,6 +12,7 @@ use crate::icons;
 use crate::look::{BADGE, HEADING, LETTER, Look, NAME, PLAIN, SMALL};
 use crate::menu;
 use crate::shell::{self, Place, State};
+use crate::usage;
 use crate::view::{LINE, TOP, button, name_field};
 
 pub(crate) const WIDTH: f32 = 256.0;
@@ -23,7 +24,7 @@ const INDENT: f32 = 20.0;
 const STEM: f32 = 1.5;
 const AGENT: f32 = 36.0;
 /// Under the lists.
-const FOOT: f32 = 40.0;
+pub(crate) const FOOT: f32 = 40.0;
 /// How much of a space's name shows beside its branch.
 const LONGEST_NAME: f32 = 150.0;
 /// The same for the space beside an agent.
@@ -275,7 +276,9 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         .h(FOOT)
         .px(8.0)
         .center_y()
-        .child(menu::gear(look));
+        .gap(4.0)
+        .child(menu::gear(look))
+        .child(usage::gauge(look));
     col()
         .w(WIDTH)
         .h_full()

@@ -6,7 +6,7 @@ A desktop app for running coding agents beside live web pages. See [BRIEF.md](BR
 scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
 . scripts/env.sh && scripts/gently.sh cargo build --release
 target/release/knui ~/some/project https://example.com   # opens both, beside what was open before
-tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, worktrees, removal, panel, changes, browse, soak <seconds>
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, usage, worktrees, removal, panel, changes, browse, soak <seconds>
 tests/run.sh agent                                  # a real Claude Code session, with your login
 tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own
@@ -51,6 +51,8 @@ theme = "tokyo-night"
 The themes: `catppuccin-macchiato` (the default), `catppuccin-mocha`, `catppuccin-frappe`, `catppuccin-latte`, `dracula`, `everforest-dark`, `github-dark`, `github-light`, `gruvbox-dark`, `gruvbox-light`, `kanagawa`, `nord`, `rose-pine`, `rose-pine-dawn`, `solarized-dark`, `solarized-light`, `tokyo-night`, `tokyo-night-storm`.
 
 When the computer was off, each shell opens where it was. Agents don't start again by themselves: pick their last conversation there, such as with `/resume` in Claude Code.
+
+The gauge beside the gear shows what is left of the plans of Claude Code, Codex and Pi (OpenCode Go). When it opens, Knui reads the sign-ins that they keep (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.pi/agent/auth.json`, or in the folders that `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` name, if Knui was started with them), and has `curl` 8.4 or newer ask `api.anthropic.com`, `chatgpt.com` and `opencode.ai`, each with its own. It keeps, shows and logs none of them.
 
 Pages save files in your downloads folder. The panel reads changes with `git`, and pull requests and issues with [`gh`](https://cli.github.com) and its login, from the host that `gh` uses by default. Their pages open in the app's own browser, so for private repositories sign in to GitHub there once.
 

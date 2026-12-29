@@ -25,6 +25,7 @@ icons! {
     DOCKER "docker"
     FOLDER_PLUS "folder-plus"
     FORWARD "forward"
+    GAUGE "gauge"
     GEMINI "gemini"
     GIT "git"
     GIT_BRANCH "git-branch"

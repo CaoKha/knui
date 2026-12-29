@@ -24,6 +24,7 @@ mod shell;
 mod sidebar;
 mod terminal;
 mod themes;
+mod usage;
 mod view;
 mod web;
 mod worktree;

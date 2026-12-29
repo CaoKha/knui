@@ -13,6 +13,7 @@ use crate::panel::{self, panel};
 use crate::shell::{self, Part, Place, State};
 use crate::sidebar::{self, mark, most_urgent, sidebar};
 use crate::terminal::Terminals;
+use crate::usage;
 
 /// The height of the window's top, with the tabs and the window's own buttons.
 pub(crate) const TOP: f32 = 40.0;
@@ -77,7 +78,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(main),
         );
     let sidebar = sidebar.map(|layout| self::sidebar(s, layout, cx.chrome_insets().leading));
-    // A page in the panel would cover the dialog.
+    // A page in the panel would cover the dialog and the card.
     let before_panel = row()
         .grow(1.0)
         .min_w(0.0)
@@ -88,7 +89,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.dialog
                 .as_ref()
                 .map(|asked| dialog::dialog(s.look(), asked)),
-        );
+        )
+        .children(s.usage.is_open().then(|| usage::card(s.look(), &s.usage)));
     row()
         .w_full()
         .h_full()

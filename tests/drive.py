@@ -622,9 +622,9 @@ def new_folder(name, **files):
     return folder
 
 
-def terminal(pointer, folder):
+def terminal(pointer, folder, **env):
     """Opens a folder, and waits until its shell takes what is typed."""
-    app = start("app", str(APP), str(folder))
+    app = start("app", str(APP), str(folder), **env)
     wait_for("window", lambda: shell_eval("global.display.focus_window?.title"), 20)
     # GNOME makes the virtual keyboard at the first key, which the app then can't see: press Shift.
     pointer.key(SHIFT)
@@ -1617,6 +1617,126 @@ def pick_theme(pointer, number, name=None):
 THEMES = {"catppuccin-macchiato": ["1e2030", "24273a", "ed8796"], "tokyo-night": ["16161e", "1a1b26", "f7768e"], "github-light": ["f6f8fa", "ffffff", "cf222e"]}
 
 
+# Answers instead of the services, and never says what the sign-in was.
+CURL = """#!/usr/bin/python3
+import json, pathlib, sys
+here = pathlib.Path(__file__).parent
+name = next(name for name in ("anthropic", "chatgpt", "opencode") if name in sys.argv[-1])
+fits = json.loads((here / "headers").read_text())[name] == sys.stdin.read()
+with open(here / "log", "a") as log:
+    print(json.dumps([name, fits, sys.argv[1:]]), file=log)
+print((here / name).read_text(), end="")
+"""
+
+
+def usage(pointer):
+    """The card with what is left of the plans, with made-up sign-ins and services."""
+    home, fake = pathlib.Path(os.environ["HOME"]), new_folder("services", curl=CURL)
+    (fake / "curl").chmod(0o755)
+    now, log = time.time(), fake / "log"
+    zulu = lambda hours: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now + hours * 3600 + 30))
+    sign_ins = {
+        ".claude/.credentials.json": {"claudeAiOauth": {"accessToken": "made-up-claude", "refreshToken": "made-up-other", "expiresAt": (now + 3600) * 1000}},
+        ".codex/auth.json": {"tokens": {"access_token": "made-up-codex", "account_id": "made-up-account"}},
+        ".pi/agent/auth.json": {"opencode-go": {"type": "api", "key": "made-up-pi"}},
+    }
+    bearer = "Authorization: Bearer made-up-"
+    (fake / "headers").write_text(json.dumps({
+        "anthropic": f"{bearer}claude\nanthropic-beta: oauth-2025-04-20\n",
+        "chatgpt": f"{bearer}codex\nChatGPT-Account-Id: made-up-account\n",
+        "opencode": f"{bearer}pi\n",
+    }))
+    for name, said in {
+        "anthropic": {"five_hour": {"utilization": 92, "resets_at": f"{zulu(2)}.123456+00:00"}, "seven_day": {"utilization": 83.4, "resets_at": f"{zulu(80)}+00:00"}},
+        "chatgpt": {"rate_limit": {"primary_window": {"used_percent": 0, "reset_at": now + 5 * 3600, "limit_window_seconds": 18000}, "secondary_window": {"used_percent": 100, "reset_at": now + 600, "limit_window_seconds": 604800}}},
+        "opencode": {"usage": {"rolling": {"percent": 20, "resetsAt": f"{zulu(1)}Z"}, "weekly": {"percent": 45, "resetsAt": f"{zulu(48)}Z"}, "monthly": {"percent": 70, "resetsAt": f"{zulu(500)}Z"}}},
+    }.items():
+        (fake / name).write_text(f"{json.dumps(said)}\n200 ")
+    asked = lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    names = lambda: sorted(name for name, _, _ in asked())
+
+    def sign_in(kept):
+        for file, text in sign_ins.items():
+            (home / file).unlink(missing_ok=True)
+            if file in kept:
+                (home / file).parent.mkdir(parents=True, exist_ok=True)
+                (home / file).write_text(json.dumps(text))
+
+    def opened():
+        # GNOME makes the virtual mouse when it is first used, which loses a first press.
+        pointer.move(1900, 990)
+        time.sleep(1)
+        app = terminal(pointer, folder, PATH=f"{fake}:{os.environ['PATH']}")
+        press()
+        return app
+
+    def press():
+        left, top, _, height = window()
+        click_at(pointer, left + 8 + 24 + 4 + 12, top + height - 20)
+
+    def seen():
+        """Which of red and yellow the card has, or None if it is not there."""
+        left, top, _, height = window()
+        area = picture(left + 8 + 20, top + height - 40 - 420, SIDEBAR, 420)
+        data, wide, step = area.get_pixels(), area.get_rowstride(), area.get_n_channels()
+        colours = {data[y * wide + x * step:][:3].hex() for y in range(area.get_height()) for x in range(area.get_width())}
+        return [name for name, colour in {"red": "ed8796", "yellow": "eed49f"}.items() if colour in colours]
+
+    folder = new_folder("plans")
+    sign_in([])
+    app = opened()
+    screenshot("signed out")
+    check(f"without a sign-in nothing is asked: {asked()}", asked() == [])
+    pointer.key(ESCAPE)
+    pointer.type("touch escaped")
+    pointer.key(ENTER)
+    check("Escape closes the card and gives the keys back", soon((folder / "escaped").exists, True))
+    kill(app)
+
+    sign_in(sign_ins)
+    app = opened()
+    all_three = ["anthropic", "chatgpt", "opencode"]
+    check(f"each service is asked once: {soon(names, all_three)}", names() == all_three)
+    colours = soon(seen, ["red", "yellow"])
+    settled(1)
+    screenshot("limits")
+    check(f"with its own sign-in, which is no argument: {asked()}", all(fits for _, fits, _ in asked()) and "made-up" not in str(asked()))
+    safe = lambda said: said[:4] == ["-q", "--silent", "--proto", "=https"] and not {"-L", "--location", "-v", "--verbose"} & set(said)
+    check("without the user's own curl settings, only with https, and to no other address", all(safe(said) for _, _, said in asked()))
+    check(f"what is nearly used up has another colour: {colours}", colours == ["red", "yellow"])
+    press()
+    was = soon(seen, [])
+    press()
+    check(f"the gauge closes the card and opens it again with what it had: {was}, {seen()}", was == [] and seen() == ["red", "yellow"])
+    time.sleep(1)
+    check(f"without asking again within a minute: {names()}", names() == all_three)
+    press()
+    pointer.key(CTRL, SHIFT, ord("b"))
+    pointer.type(f"{SITE}/page/still")
+    pointer.key(ENTER)
+    wait_for("page", page_processes, 5)
+    time.sleep(1)
+    press()
+    was = soon(seen, ["red", "yellow"])
+    left, top, width, height = window()
+    click_at(pointer, left + width - 100, top + height // 2)
+    check(f"a press on a page closes it: {was}, {soon(seen, [])}", was == ["red", "yellow"] and seen() == [])
+    kill(app)
+
+    log.unlink()
+    sign_ins[".claude/.credentials.json"]["claudeAiOauth"]["expiresAt"] = (now - 60) * 1000
+    sign_in(sign_ins)
+    (fake / "chatgpt").write_text('{"error": "made-up-secret"}\n429 30')
+    (fake / "opencode").write_text("\n401 ")
+    app = opened()
+    soon(names, ["chatgpt", "opencode"])
+    settled(1)
+    screenshot("problems")
+    check(f"a sign-in that is too old is not sent: {names()}", names() == ["chatgpt", "opencode"])
+    kill(app)
+    sign_in([])
+
+
 def themes(pointer):
     """The theme of the settings, in the window and in terminals."""
     config = pathlib.Path(os.environ["XDG_CONFIG_HOME"], "knui/config.toml")
@@ -2482,6 +2602,8 @@ def main():
         return panel(pointer, site.log)
     if SCENARIO == "spaces":
         return spaces(pointer)
+    if SCENARIO == "usage":
+        return usage(pointer)
     if SCENARIO == "themes":
         return themes(pointer)
     if SCENARIO == "worktrees":

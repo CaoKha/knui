@@ -163,9 +163,9 @@ impl State {
         panes.find_map(|pane| layout.space_of(*pane))
     }
 
-    /// Takes the dialog away. What git does goes on.
+    /// Takes away what is over the window, a dialog or the card of the plans. What git does goes on.
     pub(crate) fn close_dialog(&mut self, tx: &mut Tx) {
-        if self.dialog.take().is_some() {
+        if self.dialog.take().is_some() | self.usage.close() {
             self.refocus(tx);
         }
     }

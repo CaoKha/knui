@@ -1,6 +1,6 @@
 # Icons
 
-- `activity`, `back`, `changes`, `check`, `chevron-*`, `cross`, `dashed`, `folder-plus`, `forward`, `git-branch`, `globe`, `issue`, `merge`, `panel-*`, `plus`, `pull*`, `reload`, `settings`, `shield*`, `split-*`, `square-pen`, `terminal`, `x`: Lucide (https://lucide.dev), licence below.
+- `activity`, `back`, `changes`, `check`, `chevron-*`, `cross`, `dashed`, `folder-plus`, `forward`, `gauge`, `git-branch`, `globe`, `issue`, `merge`, `panel-*`, `plus`, `pull*`, `reload`, `settings`, `shield*`, `split-*`, `square-pen`, `terminal`, `x`: Lucide (https://lucide.dev), licence below.
 - `claude`, `codex`: LobeHub icons (https://github.com/lobehub/lobe-icons), MIT licence below. `opencode`, `pi`: the agents' own marks.
 - The others: Simple Icons (https://simpleicons.org), CC0 1.0.
 

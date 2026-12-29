@@ -28,6 +28,7 @@ use crate::panel::{self, Panel};
 use crate::settings::Settings;
 use crate::sidebar::{self, Nest, Sidebar};
 use crate::terminal::Terminals;
+use crate::usage::Usage;
 use crate::view;
 use crate::web::{Asked, Change, Files, Page, PageMenu, Web, selected};
 use crate::worktree::{Ticket, Worktrees};
@@ -48,6 +49,7 @@ pub(crate) struct State {
     pub(crate) worktrees: Worktrees,
     pub(crate) removals: Vec<Closing>,
     pub(crate) dialog: Option<Dialog>,
+    pub(crate) usage: Usage,
     /// What git could not do for a dialog that is closed.
     pub(crate) failures: Vec<(Ticket, String)>,
     notices: Notices,
@@ -111,6 +113,8 @@ pub(crate) enum Part {
     Typed,
     /// The dialog over the panes, or the field in it.
     Dialog,
+    /// The card over the sidebar.
+    Usage,
     /// What takes the answer to a question of the page.
     Answer(QuestionId),
 }
@@ -118,6 +122,7 @@ pub(crate) enum Part {
 impl Part {
     /// There is one dialog at a time.
     pub(crate) const DIALOG: &str = "dialog";
+    pub(crate) const USAGE: &str = "usage";
 
     /// The key of its element.
     pub(crate) fn key(self, pane: PaneId) -> String {
@@ -125,6 +130,7 @@ impl Part {
             Self::Content => format!("pane-{}", pane.0),
             Self::Typed => format!("typed-{}", pane.0),
             Self::Dialog => Self::DIALOG.to_owned(),
+            Self::Usage => Self::USAGE.to_owned(),
             Self::Answer(id) => format!("answer-{}-{}", pane.0, id.0),
         }
     }
@@ -160,6 +166,7 @@ impl State {
             worktrees: Worktrees::new(wake.clone()),
             removals: Vec::new(),
             dialog: None,
+            usage: Usage::new(wake.clone()),
             failures: Vec::new(),
             notices: Notices::new(),
             next_menu: None,
@@ -655,7 +662,7 @@ impl State {
                 if self.menus.question().is_some() {
                     self.close_menu();
                 }
-                if self.dialog.is_some() {
+                if self.dialog.is_some() || self.usage.is_open() {
                     self.close_dialog(tx);
                     self.change(tx, |layout| layout.focus(pane(page)));
                 }
@@ -774,6 +781,9 @@ impl State {
             return Some((dialog.pane()?, Part::Dialog));
         }
         let pane = self.chosen()?;
+        if self.usage.is_open() {
+            return Some((pane, Part::Usage));
+        }
         let question = self.web.page(page(pane)).and_then(Page::question);
         let part = match question.filter(|asked| asked.is_dialog()) {
             _ if self.typed(pane).is_some() => Part::Typed,
@@ -900,6 +910,23 @@ impl State {
         let (left, passed) = self.sidebar.times();
         tx.wake_after_key(TIMES, left);
         passed || read == Ok(true)
+    }
+
+    /// Shows what is left of the plans of the agents.
+    pub(crate) fn open_usage(&mut self, tx: &mut Tx) {
+        self.end_typed(tx);
+        self.usage.open();
+        self.refocus(tx);
+    }
+
+    /// Returns whether the card of the plans has to be drawn again.
+    fn update_usage(&mut self, tx: &mut Tx) -> bool {
+        const USAGE: WakeKey = WakeKey::new(6);
+        let (changed, left) = self.usage.update();
+        if let Some(left) = left {
+            tx.wake_after_key(USAGE, left);
+        }
+        changed
     }
 
     /// Follows the file of the settings. Returns whether everything has to be drawn again.
@@ -1103,6 +1130,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= s.update_settings(tx);
     changed |= s.hear_git(tx);
     s.watch_enter(tx);
+    changed |= s.update_usage(tx);
     s.remove_closed(tx);
     let mut changes = mem::take(&mut s.changes);
     if s.web.update(&mut changes) {
