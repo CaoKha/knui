@@ -1,5 +1,6 @@
 //! What each command of a program does to its terminal.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::Write;
 use std::mem;
@@ -72,8 +73,108 @@ struct State {
     last_letter: Option<char>,
     answers: Vec<u8>,
     copied: Option<String>,
-    title: Option<String>,
+    title: Titles,
     report: Option<Report>,
+}
+
+#[derive(Default)]
+struct Titles {
+    current: Option<String>,
+    pending: bool,
+    saved: VecDeque<Option<String>>,
+}
+
+#[derive(Serialize)]
+enum TitlesRef<'a> {
+    None,
+    Some(&'a str),
+    Full {
+        current: Option<&'a str>,
+        pending: bool,
+        saved: &'a VecDeque<Option<String>>,
+    },
+}
+
+#[derive(Deserialize)]
+enum TitlesWire {
+    None,
+    Some(String),
+    Full {
+        current: Option<String>,
+        pending: bool,
+        saved: VecDeque<Option<String>>,
+    },
+}
+
+impl Serialize for Titles {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match (&self.current, self.pending) {
+            (None, false) if self.saved.is_empty() => TitlesRef::None.serialize(serializer),
+            (Some(title), true) if self.saved.is_empty() => {
+                TitlesRef::Some(title).serialize(serializer)
+            }
+            _ => TitlesRef::Full {
+                current: self.current.as_deref(),
+                pending: self.pending,
+                saved: &self.saved,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Titles {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match TitlesWire::deserialize(deserializer)? {
+            TitlesWire::None => Self::default(),
+            TitlesWire::Some(title) => Self {
+                current: Some(title),
+                pending: true,
+                saved: VecDeque::new(),
+            },
+            TitlesWire::Full {
+                current,
+                pending,
+                saved,
+            } => Self {
+                current,
+                pending,
+                saved,
+            },
+        })
+    }
+}
+
+impl Titles {
+    /// A program that never takes them back only loses the oldest.
+    const MOST: usize = 256;
+
+    fn set(&mut self, title: String) {
+        self.current = Some(title);
+        self.pending = true;
+    }
+
+    fn save(&mut self) {
+        if self.saved.len() == Self::MOST {
+            self.saved.pop_front();
+        }
+        self.saved.push_back(self.current.clone());
+    }
+
+    fn restore(&mut self) {
+        if let Some(saved) = self.saved.pop_back() {
+            self.current = Some(saved.unwrap_or_default());
+            self.pending = true;
+        }
+    }
+
+    fn take(&mut self) -> Option<String> {
+        if !self.pending {
+            return None;
+        }
+        self.pending = false;
+        self.current.clone()
+    }
 }
 
 /// The rows that scroll: at least two, or the whole screen.
@@ -114,7 +215,7 @@ impl Terminal {
                 last_letter: None,
                 answers: Vec::new(),
                 copied: None,
-                title: None,
+                title: Titles::default(),
                 report: None,
             },
         }
@@ -885,10 +986,15 @@ impl Sink for State {
                 }
                 _ => {}
             },
-            ([], b't') if csi.number(0, 1) == 18 => {
-                let (rows, columns) = (self.grid.rows(), self.grid.columns());
-                self.answer(format_args!("\x1b[8;{rows};{columns}t"));
-            }
+            ([], b't') => match csi.number(0, 0) {
+                18 => {
+                    let (rows, columns) = (self.grid.rows(), self.grid.columns());
+                    self.answer(format_args!("\x1b[8;{rows};{columns}t"));
+                }
+                22 => self.title.save(),
+                23 => self.title.restore(),
+                _ => {}
+            },
             (b" ", b'q') => {
                 let number = csi.number(0, 0);
                 let shape = match number {
@@ -924,7 +1030,7 @@ impl Sink for State {
                 if let Some(title) = text.get(2..) {
                     let title = String::from_utf8_lossy(title);
                     let title = title.chars().filter(|letter| !letter.is_control());
-                    self.title = Some(title.take(LONGEST_TITLE).collect());
+                    self.title.set(title.take(LONGEST_TITLE).collect());
                 }
             }
             b"4" => {

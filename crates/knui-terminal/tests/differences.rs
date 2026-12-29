@@ -349,6 +349,89 @@ fn a_title_is_told_once() {
 }
 
 #[test]
+fn a_full_screen_program_gives_the_title_back() {
+    let mut terminal = terminal(10, 3, "\x1b]2;my shell\x07");
+    assert_eq!(terminal.take_title().as_deref(), Some("my shell"));
+    write(
+        &mut terminal,
+        "\x1b[?1049h\x1b[22;0;0t\x1b]2;notes.txt - VIM\x07",
+    );
+    assert_eq!(terminal.take_title().as_deref(), Some("notes.txt - VIM"));
+    write(&mut terminal, "\x1b[?1049l\x1b[23;0;0t");
+    assert_eq!(terminal.take_title().as_deref(), Some("my shell"));
+}
+
+#[test]
+fn saved_titles_come_back_in_order() {
+    let mut terminal = terminal(10, 3, "\x1b]2;one\x07");
+    assert_eq!(terminal.take_title().as_deref(), Some("one"));
+    write(&mut terminal, "\x1b[23;0;0t");
+    assert_eq!(terminal.take_title(), None);
+    write(
+        &mut terminal,
+        "\x1b[22;0;0t\x1b]2;two\x07\x1b[22;0;0t\x1b]2;three\x07",
+    );
+    assert_eq!(terminal.take_title().as_deref(), Some("three"));
+    write(&mut terminal, "\x1b[23;0;0t");
+    assert_eq!(terminal.take_title().as_deref(), Some("two"));
+    write(&mut terminal, "\x1b[23;0;0t");
+    assert_eq!(terminal.take_title().as_deref(), Some("one"));
+}
+
+#[test]
+fn restoring_a_title_saved_before_any_clears_it() {
+    let mut terminal = terminal(10, 3, "\x1b[22;0;0t\x1b]2;VIM\x07");
+    assert_eq!(terminal.take_title().as_deref(), Some("VIM"));
+    write(&mut terminal, "\x1b[23;0;0t");
+    assert_eq!(terminal.take_title().as_deref(), Some(""));
+}
+
+#[test]
+fn saved_titles_are_limited() {
+    let mut terminal = terminal(10, 3, "\x1b]2;base\x07");
+    terminal.take_title();
+    for _ in 0..10_000 {
+        write(&mut terminal, "\x1b[22;0;0t\x1b]2;saved\x07");
+        terminal.take_title();
+    }
+    let mut restored = 0;
+    loop {
+        write(&mut terminal, "\x1b[23;0;0t");
+        if terminal.take_title().is_none() {
+            break;
+        }
+        restored += 1;
+        assert!(restored <= 256, "saved titles grew past the limit");
+    }
+    assert!(restored > 0);
+}
+
+#[test]
+fn titles_survive_a_snapshot() {
+    let mut nested = terminal(10, 3, "\x1b]2;one\x07");
+    nested.take_title();
+    write(
+        &mut nested,
+        "\x1b[22;0;0t\x1b]2;two\x07\x1b[22;0;0t\x1b]2;three\x07",
+    );
+    nested.take_title();
+    let mut nested: Terminal =
+        postcard::from_bytes(&postcard::to_stdvec(&nested).unwrap()).unwrap();
+    write(&mut nested, "\x1b[23;0;0t");
+    assert_eq!(nested.take_title().as_deref(), Some("two"));
+    write(&mut nested, "\x1b[23;0;0t");
+    assert_eq!(nested.take_title().as_deref(), Some("one"));
+
+    let mut shell = terminal(10, 3, "\x1b]2;my shell\x07");
+    assert_eq!(shell.take_title().as_deref(), Some("my shell"));
+    let mut after: Terminal = postcard::from_bytes(&postcard::to_stdvec(&shell).unwrap()).unwrap();
+    write(&mut after, "\x1b[22;0;0t\x1b]2;notes.txt - VIM\x07");
+    assert_eq!(after.take_title().as_deref(), Some("notes.txt - VIM"));
+    write(&mut after, "\x1b[23;0;0t");
+    assert_eq!(after.take_title().as_deref(), Some("my shell"));
+}
+
+#[test]
 fn a_program_reports_what_it_is_doing() {
     let says = |activity, app: Option<&str>, message: Option<&str>| {
         Some(Report::Status(Status {
