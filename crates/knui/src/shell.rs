@@ -531,6 +531,10 @@ impl State {
         self.web.toggle_ads(page(pane));
     }
 
+    pub(crate) fn toggle_scheme(&mut self, pane: PaneId, _: &mut Tx) {
+        self.web.toggle_scheme(page(pane));
+    }
+
     pub(crate) fn stop(&mut self, pane: PaneId, _: &mut Tx) {
         self.web.stop(page(pane));
     }

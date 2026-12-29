@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NAME</title>
+<style>
+  body { --look: light; background: white }
+  @media (prefers-color-scheme: dark) { body { --look: dark; background: black } }
+</style>
+<script>
+  const dark = matchMedia("(prefers-color-scheme: dark)"), number = Math.random();
+  // Tells the test server which look CSS and scripts see, and in which document.
+  const log = () => fetch("/log/" + encodeURIComponent(
+    ["look", "NAME", number, getComputedStyle(document.body).getPropertyValue("--look").trim(), dark.matches ? "dark" : "light"].join(" ")));
+  addEventListener("DOMContentLoaded", log);
+  dark.addEventListener("change", log);
+  if ("NAME" === "hung") {
+    // Chromium waits for a page that was used and wants to hear of its end.
+    for (const end of ["beforeunload", "pagehide", "unload"]) addEventListener(end, () => {});
+    addEventListener("keydown", () => setTimeout(() => { for (;;); }, 300));
+  }
+</script>
+<body>

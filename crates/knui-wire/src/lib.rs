@@ -42,6 +42,13 @@ pub enum Progress {
     Failed,
 }
 
+/// Which of its looks a page shows, if it has more than one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scheme {
+    Light,
+    Dark,
+}
+
 /// From the app to the engine. The engine quits when its standard input ends. Until a page is
 /// [`Event::Opened`], it ignores every other command for it.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +75,12 @@ pub enum Command {
     Stop(PageId),
     /// Also brings back a page that crashed.
     Reload(PageId),
+    /// The page's scheme from now on, also on other sites. A page misses it from its crash until it
+    /// loads again: [`Event::Scheme`] tells what it has.
+    Scheme {
+        page: PageId,
+        scheme: Scheme,
+    },
     /// Has no effect on a question that is [`Event::Withdrawn`].
     Answer {
         question: QuestionId,
@@ -97,6 +110,11 @@ pub enum Event {
         loading: bool,
         can_go_back: bool,
         can_go_forward: bool,
+    },
+    /// The scheme that the page has now, told for each document.
+    Scheme {
+        page: PageId,
+        scheme: Scheme,
     },
     /// A link that asks for a page of its own.
     NewPage {

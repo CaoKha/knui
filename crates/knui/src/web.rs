@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use knui_wire::{
     Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, ParentWindow, Pick, Progress,
-    Question, QuestionId, Shortcut,
+    Question, QuestionId, Scheme, Shortcut,
 };
 use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, TextEdit, Waker};
@@ -56,6 +56,8 @@ pub(crate) struct Page {
     /// Where to go once it is open.
     load: Option<String>,
     pub(crate) nav: Nav,
+    /// What the user chose, if they did.
+    chosen: Option<Scheme>,
     /// Whether its process died, until it is loaded again.
     pub(crate) crashed: bool,
     /// What it waits for, the oldest first.
@@ -104,7 +106,11 @@ enum Want {
 enum Told {
     Nothing,
     Opening,
-    Open { shown: bool },
+    Open {
+        shown: bool,
+        /// What the page said last, or was told since. It doesn't hear that while its process is dead.
+        scheme: Option<Scheme>,
+    },
     Closing,
 }
 
@@ -208,6 +214,14 @@ impl Asked {
 }
 
 impl Page {
+    /// The scheme it has now, if that is known.
+    pub(crate) fn scheme(&self) -> Option<Scheme> {
+        self.chosen.or(match self.engine {
+            Told::Open { scheme, .. } => scheme,
+            Told::Nothing | Told::Opening | Told::Closing => None,
+        })
+    }
+
     /// The question to show.
     pub(crate) fn question(&self) -> Option<&Asked> {
         self.questions.first()
@@ -255,11 +269,28 @@ impl Page {
                 (Command::Open { page, parent, url }, Told::Opening)
             }
             (Told::Open { .. }, Want::Closed) => (Command::Close(page), Told::Closing),
-            (Told::Open { shown: false }, Want::Shown) => {
-                (Command::Show(page), Told::Open { shown: true })
+            (
+                Told::Open {
+                    shown,
+                    scheme: known,
+                },
+                _,
+            ) if let Some(scheme) = self.chosen
+                && known != self.chosen =>
+            {
+                let told = Told::Open {
+                    shown,
+                    scheme: self.chosen,
+                };
+                (Command::Scheme { page, scheme }, told)
             }
-            (Told::Open { shown: true }, Want::Hidden) => {
-                (Command::Hide(page), Told::Open { shown: false })
+            (Told::Open { shown, scheme }, Want::Shown) if !shown => {
+                let shown = true;
+                (Command::Show(page), Told::Open { shown, scheme })
+            }
+            (Told::Open { shown, scheme }, Want::Hidden) if shown => {
+                let shown = false;
+                (Command::Hide(page), Told::Open { shown, scheme })
             }
             (told @ Told::Open { .. }, _) => (
                 Command::Load {
@@ -358,6 +389,7 @@ impl Web {
                 url,
                 load: None,
                 nav: Nav::default(),
+                chosen: None,
                 crashed: false,
                 questions: Vec::new(),
                 allowed: Vec::new(),
@@ -374,8 +406,9 @@ impl Web {
 
     /// Whether the page can take keys.
     pub(crate) fn takes_keys(&self, page: PageId) -> bool {
-        self.page(page)
-            .is_some_and(|page| page.engine == Told::Open { shown: true } && !page.crashed)
+        self.page(page).is_some_and(|page| {
+            matches!(page.engine, Told::Open { shown: true, .. }) && !page.crashed
+        })
     }
 
     /// Any page that has a window.
@@ -451,6 +484,18 @@ impl Web {
                 eprintln!("knui: can't keep the sites with ads: {error}");
             }
             self.reload(page);
+        }
+    }
+
+    /// Shows the page in its other scheme from now on, unless that isn't known yet.
+    pub(crate) fn toggle_scheme(&mut self, page: PageId) {
+        if let Some(page) = self.pages.get_mut(&page)
+            && let Some(scheme) = page.scheme()
+        {
+            page.chosen = Some(match scheme {
+                Scheme::Light => Scheme::Dark,
+                Scheme::Dark => Scheme::Light,
+            });
         }
     }
 
@@ -583,7 +628,10 @@ impl Web {
         match event {
             Event::Opened(id) => {
                 let page = self.pages.get_mut(&id)?;
-                page.engine = Told::Open { shown: true };
+                page.engine = Told::Open {
+                    shown: true,
+                    scheme: None,
+                };
                 page.view.set_occupied(true);
                 Some(Change::Opened)
             }
@@ -609,6 +657,12 @@ impl Web {
                 };
                 if loading {
                     page.crashed = false;
+                }
+                Some(Change::Titled)
+            }
+            Event::Scheme { page: id, scheme } => {
+                if let Told::Open { scheme: known, .. } = &mut self.pages.get_mut(&id)?.engine {
+                    *known = Some(scheme);
                 }
                 Some(Change::Titled)
             }
@@ -774,6 +828,40 @@ mod tests {
         web.show_only(Some(PAGE));
         wait(&mut web);
         assert_eq!(allow(&mut web, 2), [1, 2]);
+    }
+
+    /// What the engine is told next of an open page, if anything.
+    fn told(web: &mut Web) -> Option<Command> {
+        web.pages.get_mut(&PAGE).unwrap().next_command(PAGE)
+    }
+
+    #[test]
+    fn a_press_shows_the_other_scheme_and_an_engine_that_starts_again_hears_of_it() {
+        let mut web = asks_twice();
+        web.toggle_scheme(PAGE);
+        web.receive(Event::Opened(PAGE));
+        assert_eq!(told(&mut web), None, "the page has no document yet");
+        let says = |scheme| Event::Scheme { page: PAGE, scheme };
+        web.receive(says(Scheme::Dark));
+        assert_eq!(web.pages[&PAGE].scheme(), Some(Scheme::Dark));
+        assert_eq!(told(&mut web), None, "nobody chose it");
+        web.toggle_scheme(PAGE);
+        for _ in 0..2 {
+            let scheme = Scheme::Light;
+            assert_eq!(web.pages[&PAGE].scheme(), Some(scheme));
+            assert_eq!(told(&mut web), Some(Command::Scheme { page: PAGE, scheme }));
+            assert_eq!(told(&mut web), None);
+            web.receive(says(scheme));
+            assert_eq!(told(&mut web), None);
+            web.engine_ended();
+            web.receive(Event::Opened(PAGE));
+        }
+        told(&mut web);
+        web.receive(says(Scheme::Dark));
+        let scheme = Scheme::Light;
+        let again = Some(Command::Scheme { page: PAGE, scheme });
+        assert_eq!(told(&mut web), again, "it crashed before it was told");
+        assert_eq!(web.pages[&OTHER].scheme(), None);
     }
 
     #[test]

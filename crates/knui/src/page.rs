@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 
 use knui_core::PaneId;
-use knui_wire::{Answer, Progress, Question, Use};
+use knui_wire::{Answer, Progress, Question, Scheme, Use};
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 
 use crate::icons;
@@ -71,6 +71,13 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
     } else {
         sign(&icons::RELOAD, "Reload", true, State::reload)
     };
+    let scheme = page.scheme().map(|scheme| {
+        let (icon, label) = match scheme {
+            Scheme::Light => (&icons::SUN, "Show this page dark"),
+            Scheme::Dark => (&icons::MOON, "Show this page light"),
+        };
+        sign(icon, label, true, State::toggle_scheme)
+    });
     let ads = s.web.allows_ads(&page.url).map(|allowed| {
         let (icon, label) = if allowed {
             (&icons::SHIELD_OFF, "Block ads on this site")
@@ -102,6 +109,7 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
             Some(typed) => address_field(s.look(), pane, typed),
             None => address_text(s.look(), pane, &page.url),
         })
+        .children(scheme)
         .children(ads)
         .children(
             page.download()

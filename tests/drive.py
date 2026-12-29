@@ -373,6 +373,15 @@ def page_processes():
     return forked()
 
 
+def kill_pages():
+    """Ends the processes of all pages as a crash would, and tells which they were."""
+    killed = page_processes()
+    for pid in killed:
+        os.kill(pid, signal.SIGKILL)
+    wait_for("end of the page processes", lambda: not set(killed) & set(page_processes()), 5)
+    return killed
+
+
 def graphics_process():
     return forked("--no-zygote-sandbox")
 
@@ -553,10 +562,7 @@ def pages(pointer, site):
         wait_for(f"typing in {name} after it came back", lambda: typed(name) == "d", 5)
 
     reload = lambda: pointer.key(CTRL, SHIFT, ord("r"))
-    killed = page_processes()
-    for pid in killed:
-        os.kill(pid, signal.SIGKILL)
-    wait_for("end of the page processes", lambda: not set(killed) & set(page_processes()), 5)
+    killed = kill_pages()
     time.sleep(1)
     screenshot("crashed")
     check("pages whose processes die take nothing else with them", len(killed) >= 2 and app.poll() is None and engine_runs())
@@ -824,6 +830,20 @@ def click_at(pointer, x, y, button=0x110):
     settled(0.3)
     pointer.click(button)
     settled(0.5)
+
+
+def press_last_sign(pointer):
+    """Presses the last button in the bar of a page that saves no file."""
+    left, top = page_corner()
+    click_at(pointer, left + PANEL - 1 - 2 * GAP - 18, top - BAR // 2)
+
+
+def go_to(pointer, address):
+    """Types an address into the bar of the page."""
+    pointer.key(CTRL, SHIFT, ord("l"))
+    settled(0.5)
+    pointer.type(address)
+    pointer.key(ENTER)
 
 
 def pick_rename(pointer, x, y, meanwhile=lambda: None):
@@ -2615,11 +2635,7 @@ def browse(pointer, site):
         # The page, its site or the engine may have to answer first.
         time.sleep(1)
 
-    def visit(address):
-        pointer.key(CTRL, SHIFT, ord("l"))
-        settled(0.5)
-        pointer.type(address)
-        pointer.key(ENTER)
+    visit = functools.partial(go_to, pointer)
     hears("unasked popup null")
     check("a window that nobody asked for doesn't open", True)
 
@@ -2860,6 +2876,8 @@ def main():
         return closing(site.log)
     if SCENARIO == "browse":
         return browse(pointer, site.log)
+    if SCENARIO == "look":
+        return look(pointer, site.log)
     if SCENARIO == "pages":
         return pages(pointer, site.log)
     page = SITE + "/scroll", "Scroll test"
@@ -3043,9 +3061,7 @@ def ads(pointer, site):
     check("what is no ad loads, and a harmless file in place of one that the page needs", "harmless loaded" in said and "replaced loaded" in said)
     check("the first page hides what the rules say, before its own scripts run, and so does a frame without scripts or address", blocks(said))
 
-    def press_shield():
-        left, top = page_corner()
-        click_at(pointer, left + PANEL - 1 - 2 * GAP - 18, top - BAR // 2)
+    press_shield = lambda: press_last_sign(pointer)
 
     def popup():
         """What becomes of a popup that the page opens at a click."""
@@ -3077,6 +3093,95 @@ def ads(pointer, site):
     said = said_after(lambda: open_app(f"{SITE}/ads", "Ads"))
     check("without rules everything loads, and the app says so", allows(said) and "blocks no ads" in children[-1].log.read_text())
     children[-1].kill()
+    gone("kill -9")
+
+
+def look(pointer, site):
+    """The bar of a page switches it between light and dark, for its tab alone."""
+    NEXT, PREVIOUS = 0xFF56, 0xFF55
+    # No ads are blocked here, so its button is the last one.
+    app = start("app", str(APP), f"{SITE}/look/one", f"{SITE}/look/two")
+
+    def documents(name):
+        """The looks that each document of the page had, the newest last."""
+        seen = {}
+        for line in site.read_text().splitlines():
+            if line.startswith(f"look {name} "):
+                _, _, document, *looks = line.split()
+                seen.setdefault(document, []).append(looks)
+        return list(seen.values())
+
+    def loads(name, act):
+        """What a new document of the page looks like at first."""
+        before = len(documents(name))
+        act()
+        wait_for(f"{name} again", lambda: len(documents(name)) > before, 15)
+        titled(name)
+        settled(0.5)
+        return documents(name)[-1][0]
+
+    # For CSS and for scripts.
+    LIGHT, DARK = ["light", "light"], ["dark", "dark"]
+    reload = lambda: pointer.key(CTRL, SHIFT, ord("r"))
+    titled("one", 20)
+    opened = time.monotonic()
+    pointer.key(SHIFT)
+    # GNOME makes the virtual mouse at the first move.
+    pointer.move(*page_corner())
+    time.sleep(1)
+    screenshot("light")
+    check("a page is light at first", documents("one") == [[LIGHT]])
+    press_last_sign(pointer)
+    seen = soon(lambda: documents("one"), [[LIGHT, DARK]])
+    screenshot("dark")
+    check(f"a press makes it dark without loading it again: {seen}", seen == [[LIGHT, DARK]])
+    press_last_sign(pointer)
+    seen = soon(lambda: documents("one"), [[LIGHT, DARK, LIGHT]])
+    check(f"and the next one light again: {seen}", seen == [[LIGHT, DARK, LIGHT]])
+    press_last_sign(pointer)
+    soon(lambda: documents("one")[-1][-1], DARK)
+    check("it stays dark after a reload", loads("one", reload) == DARK)
+    check("and on another site", loads("one", lambda: go_to(pointer, f"localhost:{PORT}/look/one")) == DARK)
+
+    pointer.key(CTRL, NEXT)
+    titled("two")
+    wait_for("second page", lambda: documents("two"))
+    settled(0.5)
+    screenshot("other")
+    check("another tab stays light", loads("two", reload) == LIGHT and documents("two") == [[LIGHT], [LIGHT]])
+    before = documents("one")
+    pointer.key(CTRL, PREVIOUS)
+    titled("one")
+    settled(0.5)
+    check("a page is still dark after it was hidden", documents("one") == before and before[-1] == [DARK] and loads("one", reload) == DARK)
+
+    pointer.key(CTRL, NEXT)
+    titled("two")
+    go_to(pointer, f"{SITE}/look/hung")
+    titled("hung")
+    settled(0.5)
+    pointer.type("h")
+    time.sleep(1)
+    hanging = engine_cpu(1)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    titled("one")
+    time.sleep(2)
+    closed = engine_cpu(1)
+    check(f"a page whose script hangs ends with its tab: {hanging:.0f}% CPU, then {closed:.0f}%", hanging > 80 and closed < 20)
+
+    kill_pages()
+    time.sleep(1)
+    press_last_sign(pointer)
+    loads("one", reload)
+    check("one that crashed can be switched too", soon(lambda: documents("one")[-1][-1], LIGHT) == LIGHT)
+    press_last_sign(pointer)
+    soon(lambda: documents("one")[-1][-1], DARK)
+    # It is only started again by itself after 10 s.
+    time.sleep(max(0, opened + 11 - time.monotonic()))
+    loads("one", lambda: os.kill(engine_process(), signal.SIGKILL))
+    seen = soon(lambda: documents("one")[-1][-1], DARK)
+    check("and it is dark again after the engine crashed", seen == DARK)
+    app.kill()
     gone("kill -9")
 
 

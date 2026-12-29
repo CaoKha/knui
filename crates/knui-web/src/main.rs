@@ -7,6 +7,7 @@ mod adblock;
 mod downloads;
 mod handlers;
 mod questions;
+mod scheme;
 mod x11;
 
 use std::collections::HashMap;
@@ -22,8 +23,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail, ensure};
 use cef::{
     BrowserHost, CefString, DownloadItemCallback, FileDialogCallback, ImplBrowser, ImplBrowserHost,
-    ImplDownloadItemCallback, ImplFrame, MouseEvent, RequestContext, RunContextMenuCallback,
-    Settings, args::Args, sys,
+    ImplDownloadItemCallback, ImplFrame, MouseEvent, Registration, RequestContext,
+    RunContextMenuCallback, Settings, args::Args, sys,
 };
 use knui_wire::{
     Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, Pick, Progress, Question,
@@ -43,6 +44,8 @@ const INBOX: usize = 1024;
 const HANG: Duration = Duration::from_millis(500);
 /// How long pages get to close.
 const CLOSE_PAGES: Duration = Duration::from_millis(300);
+/// How long one page gets to close while the app goes on, as Chromium has it.
+const CLOSE_PAGE: Duration = Duration::from_secs(1);
 /// How long nothing happens until the windows of the pages that aren't closed are looked at.
 const CLOSE_GONE: Duration = Duration::from_millis(10);
 /// How long the engine may run once the app is gone.
@@ -61,6 +64,8 @@ enum Input {
         scale: f32,
     },
     Closed(Place),
+    /// The page had its time to close.
+    Overdue(PageId),
     Crashed(Place),
     /// It shows something else now, so its questions don't count any more.
     NewDocument(Place),
@@ -289,6 +294,8 @@ struct Browser {
     /// None for a popup.
     around: Option<Around>,
     scale: f32,
+    /// While it is kept, the page's answers are heard. None for a popup.
+    _answers: Option<Registration>,
 }
 
 /// Everything that changes while the app is there.
@@ -368,9 +375,20 @@ impl Engine {
             Command::Forward(page) => self.on_browser(page, ImplBrowser::go_forward),
             Command::Stop(page) => self.on_browser(page, ImplBrowser::stop_load),
             Command::Reload(page) => self.on_browser(page, ImplBrowser::reload),
-            Command::Close(page) => {
+            Command::Scheme { page, scheme } => {
                 if let Some(page) = self.page(page) {
-                    page.host.close_browser(1);
+                    scheme::choose(&page.host, scheme);
+                }
+            }
+            Command::Close(page) => {
+                if let Some(closing) = self.page(page) {
+                    closing.host.close_browser(1);
+                    let inputs = self.inputs.clone();
+                    thread::spawn(move || {
+                        thread::sleep(CLOSE_PAGE);
+                        // It fails only while the engine stops, and then all pages close.
+                        let _ = inputs.send(Input::Overdue(page));
+                    });
                 }
             }
             Command::Answer { question, answer } => {
@@ -419,12 +437,17 @@ impl Engine {
                     eprintln!("knui-web: {place:?} may lose the keyboard as it closes: {error}");
                     None
                 });
+                let answers = match place {
+                    Place::Page(page) => scheme::listen(&host, page, self.inputs.clone()),
+                    Place::Popup { .. } => None,
+                };
                 let browser = Browser {
                     host,
                     window,
                     content,
                     around,
                     scale,
+                    _answers: answers,
                 };
                 match place {
                     Place::Page(page) => self.tell(&Event::Opened(page))?,
@@ -461,6 +484,11 @@ impl Engine {
                     self.tell(&Event::Closed(page))?;
                 }
             }
+            Input::Overdue(page) => {
+                if let Some(page) = self.page(page) {
+                    scheme::end_script(&page.host);
+                }
+            }
             Input::Crashed(place) => {
                 self.withdraw(place, |_| true)?;
                 match place {
@@ -472,7 +500,14 @@ impl Engine {
                     }
                 }
             }
-            Input::NewDocument(place) => self.withdraw(place, |_| true)?,
+            Input::NewDocument(place) => {
+                self.withdraw(place, |_| true)?;
+                if let Place::Page(page) = place
+                    && let Some(page) = self.page(page)
+                {
+                    scheme::ask(&page.host);
+                }
+            }
             Input::DialogsGone(place) => {
                 self.withdraw(place, |reply| matches!(reply, Reply::Dialog(_)))?;
             }

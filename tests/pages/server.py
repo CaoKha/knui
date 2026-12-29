@@ -63,6 +63,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply("<title>Refused</title>", 401, [("WWW-Authenticate", 'Basic realm="test"')])
         if self.path.startswith("/page/"):
             return self.reply((ROOT / "page.html").read_text().replace("NAME", self.path.removeprefix("/page/")))
+        if self.path.startswith("/look/"):
+            return self.reply((ROOT / "look.html").read_text().replace("NAME", self.path.removeprefix("/look/")))
         if self.path.startswith("/log/"):
             print(urllib.parse.unquote(self.path.removeprefix("/log/")), flush=True)
             return self.reply("")
