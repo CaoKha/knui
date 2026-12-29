@@ -7,6 +7,8 @@ mod private;
 mod service;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -211,6 +213,24 @@ fn closing(service: &Service, folder: &Path) {
     app.close(pane);
     assert!(!is_alive(left));
     println!("PASS: what a program left behind only ends with its pane");
+}
+
+/// A shell in a folder whose name is no text, such as from an old archive.
+fn odd_folder(service: &Service, folder: &Path) {
+    let odd = folder.join(OsStr::from_bytes(b"caf\xe9"));
+    fs::create_dir(&odd).unwrap();
+    let mut app = next();
+    let pane = app.open(folder, words("env PS1=> sh"));
+    app.pid(pane);
+    let server = service.pid();
+    view(pane, SIZE).run("cd caf*");
+    app.wait_for("folder", |app| {
+        let front = app.terminals[&pane].foreground.as_ref();
+        front.is_some_and(|front| front.folder == folder.join("caf\u{fffd}"))
+    });
+    assert_eq!(service.pid(), server);
+    println!("PASS: a folder whose name is no text doesn't end the server");
+    app.close(pane);
 }
 
 /// The layout doesn't have a program that runs.
@@ -424,6 +444,7 @@ fn main() {
     closed_at_once(&service, &folder);
     without_a_pane(&service, &folder);
     broken(&service, &folder);
+    odd_folder(&service, &folder);
     update(&service, &folder, &program);
     random_kills(&service, &folder);
 }

@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,6 +47,13 @@ const OF_SYSTEMD: [&str; 13] = [
 const PIDFD_INFO_EXIT: u64 = 1 << 3;
 /// How long the system can take to say how a program ended.
 const CODE: Duration = Duration::from_secs(1);
+
+/// Where a process works. Only text can be sent and kept, so a folder whose name is none gets one that is
+/// not there, as if it was deleted.
+fn folder(process: &Path) -> Option<PathBuf> {
+    let folder = fs::read_link(process.join("cwd")).ok()?;
+    Some(folder.to_string_lossy().into_owned().into())
+}
 
 /// It hangs up when this is dropped.
 pub(super) struct Program {
@@ -231,7 +238,7 @@ impl Program {
         Some(Foreground {
             pid: pid.unsigned_abs(),
             name: name.trim_end().to_owned(),
-            folder: fs::read_link(process.join("cwd")).ok()?,
+            folder: folder(&process)?,
         })
     }
 
@@ -283,4 +290,29 @@ fn end(process: &OwnedFd) -> io::Result<PidfdInfo> {
     // reads the size of it from the opcode.
     unsafe { ioctl(process, Updater::<GET_INFO, _>::new(&mut info))? };
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    use std::process;
+
+    use super::*;
+    use crate::wire;
+
+    /// Such as from an archive of an old system. The server would end while it tells the app.
+    #[test]
+    fn a_folder_whose_name_is_no_text_can_be_sent() {
+        let process = env::temp_dir().join(format!("knui-folder-{}", process::id()));
+        fs::create_dir_all(&process).unwrap();
+        let name = OsStr::from_bytes(b"/caf\xe9");
+        symlink(name, process.join("cwd")).unwrap();
+        let there = folder(&process).unwrap();
+        fs::remove_dir_all(&process).unwrap();
+        assert_eq!(there, Path::new("/caf\u{fffd}"));
+        assert!(wire::encode(&Path::new(name)).is_err());
+        assert!(wire::encode(&there).is_ok());
+    }
 }
