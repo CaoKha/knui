@@ -1173,8 +1173,8 @@ def drag(pointer, x, y, far, down=0):
 # Says what it does, and writes down what it gets, up to Ctrl+D.
 AGENT = """import os, pathlib, tty
 tty.setraw(0)
-print("\\033[?2004h\\033]7501;state=idle\\007", end="", flush=True)
 here = pathlib.Path(__file__).parent
+print(f"\\033]2;The {here.name}\\007\\033[?2004h\\033]7501;state=idle\\007", end="", flush=True)
 (here / "pid").write_text(str(os.getpid()))
 with open(here / "got", "wb", 0) as got:
     while (some := os.read(0, 4096)) != b"\\4":
@@ -1309,6 +1309,26 @@ def changes(pointer):
     code = "".join(f"{line}\r" for line in ["```diff", *(f"+{line}" for line in lines[3:8]), "```"])
     wanted = f"\033[200~ {folder}/done.rs:4-8 (as committed)\r{code}\033[201~why?"
     check(f"or sends it to the agent, which then has the keyboard: {before}, {shown_tab()}, {got!r}", got == wanted and [before, shown_tab()] == [0, 1])
+    # Another one after it. Now the menu has a heading, then the title of each.
+    other = new_folder("other", agent=AGENT)
+    pointer.key(CTRL, SHIFT, ord("t"))
+    time.sleep(2)
+    pointer.type(f"python3 {other / 'agent'}")
+    pointer.key(ENTER)
+    wait_for("other agent", (other / "got").exists, 10)
+    time.sleep(1)
+    pointer.key(CTRL, 0xFF55)
+    pointer.key(CTRL, 0xFF55)
+    settled(1)
+    before = shown_tab()
+    offered(28 + 9 + 28 + 28 + 14)
+    wait_for("code", lambda: b"201~" in (other / "got").read_bytes(), 5)
+    got = [(it / "got").read_text(newline="") for it in (away, other)]
+    check(f"of two agents, the one that was picked gets it: {before}, {shown_tab()}, {got!r}", got == [wanted, wanted.removesuffix("why?")] and [before, shown_tab()] == [0, 2])
+    pointer.key(CTRL, ord("d"))
+    time.sleep(1)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    settled(1)
     pointer.key(CTRL, 0xFF55)
     settled(1)
 

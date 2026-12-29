@@ -25,6 +25,8 @@ const ROW: f32 = 28.0;
 const SEPARATOR: f32 = 9.0;
 /// Around the rows.
 const EDGE: f32 = 4.0;
+/// What a menu for selected code calls giving it to an agent.
+const SEND: &str = "Send to agent";
 
 /// Which + was pressed.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,7 +179,7 @@ pub(crate) enum Offer {
     OfPage(QuestionId, Vec<Option<i32>>),
     /// For a pane, or for its tab or space. None is a line between two.
     OfPane(PaneId, Vec<Option<Deed>>),
-    /// None is a line, or that there is no agent.
+    /// None is a line, or a heading.
     OfCode(Selected, Vec<Option<CodeDeed>>),
 }
 
@@ -271,7 +273,7 @@ impl Menus {
     }
 
     /// Opens a menu for selected code at the pointer. `agents` are those that can get it, by their icon
-    /// and title.
+    /// and title. Several are told apart by their titles, under a heading.
     pub(crate) fn open_code(
         &mut self,
         look: &'static Look,
@@ -283,12 +285,15 @@ impl Menus {
         let place = |size| PopupPlacement::at_point(at.x, at.y, size);
         let copy = Row::plain(Some((&icons::COPY, None)), "Copy".to_owned(), true);
         let mut offers = vec![(Some(CodeDeed::Copy), copy), (None, Row::Separator)];
-        if agents.is_empty() {
-            let none = Row::plain(None, "No agent in this space".to_owned(), false);
-            offers.push((None, none));
-        }
+        let heading = match agents.len() {
+            0 => Some("No agent in this space"),
+            1 => None,
+            _ => Some(SEND),
+        };
+        offers.extend(heading.map(|it| (None, Row::plain(None, it.to_owned(), false))));
         offers.extend(agents.into_iter().map(|(pane, sign, title)| {
-            let row = Row::plain(Some(sign), format!("Send to {title}"), true);
+            let name = heading.map_or_else(|| SEND.to_owned(), |_| title);
+            let row = Row::plain(Some(sign), name, true);
             (Some(CodeDeed::Send(pane)), row)
         }));
         let (deeds, rows) = offers.into_iter().unzip();
