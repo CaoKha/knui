@@ -8,7 +8,7 @@ use std::{env, mem, ptr};
 
 use knui_core::{
     Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View, ViewId,
-    name,
+    Workspace, name, project,
 };
 use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
 use rune::{
@@ -294,7 +294,7 @@ impl State {
     pub(crate) fn run(&mut self, shortcut: Shortcut, tx: &mut Tx) {
         self.close_dialog(tx);
         if shortcut == Shortcut::NewSpace {
-            return pick_folder(tx);
+            return self.new_space(tx);
         }
         if shortcut == Shortcut::Panel {
             return self.toggle_panel(tx);
@@ -558,6 +558,24 @@ impl State {
             workspace.restart(pane);
         }
         tx.request_poll();
+    }
+
+    /// Opens a space with a shell where the user works now.
+    pub(crate) fn new_space(&mut self, tx: &mut Tx) {
+        let here = self.core.workspace().and_then(|workspace| {
+            let space = workspace.layout().shown_space()?;
+            // The program can be in a folder that is deleted.
+            let folder = working_folder(workspace).filter(|folder| folder.is_dir());
+            folder.and_then(Path::to_str).or(space.folder().to_str())
+        });
+        let folder = here.map_or_else(home, str::to_owned);
+        let name = name(project(Path::new(&folder)));
+        self.change(tx, |layout| {
+            layout.open_space(name, folder, SHELL);
+        });
+        if let Some(space) = self.shown_space() {
+            tx.scroll_into_view(sidebar::space_key(space));
+        }
     }
 
     pub(crate) fn open_folder(&mut self, folder: String, tx: &mut Tx) {
@@ -1035,10 +1053,7 @@ impl State {
         let Some(space) = layout.shown_space() else {
             return self.panel.leave();
         };
-        let terminal = workspace.terminal(space.shown_tab().focused());
-        let runs = terminal.and_then(|terminal| terminal.known.foreground.as_ref());
-        let folder = runs.map(|runs| &*runs.folder);
-        self.panel.follow(space.folder(), folder)
+        self.panel.follow(space.folder(), working_folder(workspace))
     }
 
     /// Returns whether the panel has to be drawn again.
@@ -1061,6 +1076,18 @@ impl State {
         }
         changed | new
     }
+}
+
+/// Where the program in the focused terminal of the shown space is now.
+fn working_folder(workspace: &Workspace) -> Option<&Path> {
+    let space = workspace.layout().shown_space()?;
+    let terminal = workspace.terminal(space.shown_tab().focused())?;
+    Some(&terminal.known.foreground.as_ref()?.folder)
+}
+
+fn home() -> String {
+    let home = env::home_dir().and_then(|home| home.to_str().map(str::to_owned));
+    home.unwrap_or_else(|| "/".to_owned())
 }
 
 /// A folder, from the home folder if it is in there.
@@ -1095,31 +1122,15 @@ fn find(layout: &Layout, ask: &Ask) -> Option<PaneId> {
 
 fn open(layout: &mut Layout, ask: Ask) -> PaneId {
     match ask {
-        Ask::Folder(folder) => layout.open_space(name(&folder), folder, SHELL),
+        Ask::Folder(folder) => layout.open_space(name(Path::new(&folder)), folder, SHELL),
         Ask::Page(url) => {
             if layout.shown_space().is_none() {
-                let home = env::home_dir().and_then(|home| home.to_str().map(str::to_owned));
-                let home = home.unwrap_or_else(|| "/".to_owned());
-                layout.open_space(name(&home), home, SHELL);
+                let home = home();
+                layout.open_space(name(Path::new(&home)), home, SHELL);
             }
             layout.open_page(url).expect("a space shows")
         }
     }
-}
-
-pub(crate) fn pick_folder(tx: &mut Tx) {
-    let options = FileDialogOptions {
-        title: "Open a folder as a space".to_owned(),
-        ..FileDialogOptions::default()
-    };
-    tx.open_folder(options, |s: &mut State, folder, tx| match folder {
-        Ok(Some(folder)) => match folder.into_os_string().into_string() {
-            Ok(folder) => s.open_folder(folder, tx),
-            Err(folder) => eprintln!("knui: the name of {} is not text", folder.display()),
-        },
-        Ok(None) => {}
-        Err(error) => eprintln!("knui: no folder dialog: {error}"),
-    });
 }
 
 /// Lets the user pick the files that a page asks for.

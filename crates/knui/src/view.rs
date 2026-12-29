@@ -10,7 +10,7 @@ use crate::look::{HEADING, Look, NAME, PLAIN, SAID};
 use crate::menu::{self, Menu};
 use crate::page::field;
 use crate::panel::{self, panel};
-use crate::shell::{self, Part, Place, State};
+use crate::shell::{Part, Place, State};
 use crate::sidebar::{self, mark, most_urgent, sidebar};
 use crate::terminal::Terminals;
 use crate::usage;
@@ -40,8 +40,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             None => message(
                 s.look(),
                 "A space is a folder with its terminals and pages.",
-                "Open a folder",
-                |_, tx| shell::pick_folder(tx),
+                "New space",
+                |s: &mut State, tx: &mut Tx| s.new_space(tx),
             ),
             Some(space) => node(
                 s,

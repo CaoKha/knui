@@ -1045,6 +1045,30 @@ def tabs(pointer):
     check(f"a new tab opens there: {opened}", opened == str(third))
     pointer.key(CTRL, SHIFT, ord("w"))
     wait_for("the tab closed", lambda: len(programs()) == 2, 5)
+
+    def new_space(act):
+        """What a new space is called, where its shell is, and whether it shows. Then it closes again."""
+        count = len(programs())
+        act()
+        wait_for("new space", lambda: len(programs()) == count + 1, 5)
+        time.sleep(1)
+        cwd = os.readlink(f"/proc/{programs()[max(programs(), key=int)]}/cwd")
+        seen = names(), cwd, layout()["shown"]
+        screenshot("new-space")
+        pointer.type("exit")
+        pointer.key(ENTER)
+        wait_for("closed space", lambda: len(programs()) == count, 5)
+        return seen
+    press_plus = lambda: click_at(pointer, left + SIDEBAR - 8 - 12, top + TOP + 16)
+    seen = [new_space(act) for act in (press_plus, lambda: pointer.key(CTRL, SHIFT, ord("n")))]
+    check(f"the + of the spaces and its keys open one where the shell is, with the keyboard: {seen}",
+          seen == [(["first", "third", "third"], str(third / "inside"), 2)] * 2)
+    pointer.type("sh -c 'cd /usr; exec sleep 100'")
+    pointer.key(ENTER)
+    time.sleep(1.5)
+    seen = new_space(press_plus)
+    check(f"or where the program in front is: {seen}", seen == (["first", "third", "usr"], "/usr", 2))
+    pointer.key(CTRL, ord("c"))
     go(second)
     named = soon(names, ["first", "second"])
     check(f"and it comes back: {named}", named == ["first", "second"])
@@ -1113,6 +1137,22 @@ def tabs(pointer):
     wait_for("last space", lambda: not programs(), 5)
     check(f"a space with waiting shells closes at once: {soon(names, [])}", names() == [])
     screenshot("none")
+    _, _, width, height = window()
+    # Below the line that says what a space is.
+    middle = left + (SIDEBAR + width) // 2, top + (TOP + height) // 2 + 14
+    seen = new_space(lambda: click_at(pointer, *middle))
+    # The home folder of the tests is in the repository of Knui.
+    check(f"without a space, one opens in the home folder: {seen}", seen == ([K.name], os.environ["HOME"], 0))
+    bottom = top + agents_top() - 32
+    count = (bottom - top - TOP - 32) // 33 + 2
+    for number in range(count):
+        press_plus()
+        wait_for("one more space", lambda: len(layout()["spaces"]) == number + 1, 5)
+    settled(1)
+    screenshot("many")
+    click_at(pointer, left + 100, bottom - 4 - 16)
+    time.sleep(1)
+    check(f"the last of {count} spaces is in sight at once: {layout()['shown']}", layout()["shown"] == count - 1)
     app.kill()
     gone("kill -9")
 
@@ -2547,7 +2587,7 @@ def browse(pointer, site):
     settled(1)
     check("a page that goes away takes its question with it", True)
 
-    portal.picks = [[folder / "a.txt", folder / "b.txt"], None, [folder]]
+    portal.picks = [[folder / "a.txt", folder / "b.txt"], None]
     row(3)
     hears("file a.txt one")
     hears("file b.txt two")
@@ -2621,8 +2661,8 @@ def browse(pointer, site):
     check("a page that closes takes its windows with it", True)
 
     pointer.key(CTRL, SHIFT, ord("n"))
-    wait_for("space", lambda: layout()["spaces"][-1]["folder"] == str(folder), 5)
-    check("a folder that was picked opens as a space", portal.asked[2][2]["directory"])
+    wait_for("space", lambda: len(layout()["spaces"]) == 2, 5)
+    check("the keys for a new space work in a page too, and ask nothing", len(portal.asked) == 2)
 
     pointer.key(CTRL, SHIFT, ord("b"))
     pointer.type(f"{SITE}/slow")

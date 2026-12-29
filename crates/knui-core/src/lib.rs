@@ -24,7 +24,7 @@ pub use console::{Input, News};
 pub use keys::{Button, Key, Mods};
 pub use launch::launch;
 pub use layout::{Direction, Layout, Node, Page, Pane, PaneId, Panel, Space, Tab, View, ViewId};
-pub use project::{name, repository};
+pub use project::{name, project, repository};
 pub use screen::{Caret, Colour, Fill, Frame, Glyph, Ink, Palette, Place, Row, Run, Size, Theme};
 pub use selection::Reach;
 pub use server::serve;

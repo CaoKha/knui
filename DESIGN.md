@@ -5,7 +5,7 @@ One window, laid out as the Herdr T4 layout of herdr-app. The work fills it: eve
 ## Layout
 
 - **Top**, 40 high, instead of a title bar. What is free of it moves the window. The window's own buttons are at its end, or at its start on desktops that have them there.
-- **Sidebar**, 256 wide, at the left, with a line beside it. Its button at the top hides it, and then stands before the tabs. At the bottom, 40 high, are a gear and a gauge. Spaces and agents share the rest equally.
+- **Sidebar**, 256 wide, at the left, with a line beside it. Its button at the top hides it, and then stands before the tabs. At the bottom, 40 high, are a gear and a gauge. Spaces and agents share the rest equally. A **+** beside "Spaces" opens a new space at once, at the end or under its repository, with a shell where the program in the focused terminal is now, or else in the folder of the space. It has the name of the repository there, or else of the folder, also if another space has that already.
   - The **gear** opens a menu of the themes over it: the dark ones, a line, then the light ones, with a check mark at the one in use. A pick changes the window and the terminals at once, and is saved.
   - The **gauge** opens a card over it, 280 wide, with what is left of the plans of Claude Code, Codex and Pi, as in herdr-app. Pi's is OpenCode Go. A limit is its name (Session, Weekly or Monthly), a bar as long as what is left, that in percent, and below it when it starts anew. At 20% left it is yellow, at 10% red. Escape, the gauge, a shortcut or a press elsewhere closes the card.
   - A **space** is 32 high: its first letter in its own colour, its name, and its git branch unless that is main, master or the name itself. The spaces of **worktrees** are under the first one of their repository that is none, 20 further in, with a branch as their icon and a line that comes down from the letter above. The keys for the next space follow this order. An arrow at the end of the upper line folds them, and has the number of those that are out of sight. The one on screen always shows. Without the space of the repository they stay where they are. It has the name of its folder, and follows a shell in it to another one after `cd`, also with its branch and with where new tabs open. In a repository it has the name of that, and a `cd` inside it changes nothing. The last shell that went to another project counts, and an agent still starts again where it was opened. A right click offers to close the space, which asks first if that ends a program, also one in the background of a shell. In a repository it also offers to make, open and remove a worktree.
@@ -61,7 +61,7 @@ Icons are 12 to 16, of one colour. `icons/LICENSES.md` says where they come from
 
 ## States
 
-- **No spaces:** what a space is, in one line, and a button that opens a folder.
+- **No spaces:** what a space is, in one line, and a button that opens one in the home folder.
 - **Loading:** the pane stays as it was, or empty. No spinner: a terminal opens in 20 ms.
 - **Ended or crashed:** what happened, in one line, and one button that starts it again.
 - **No changes:** "Nothing changed", or why it isn't known, in one line: no repository, or what `git` says. A file without lines says why: not text, or too much to show.
@@ -76,7 +76,7 @@ They work in a terminal, a page and everywhere else, so they stay clear of what 
 
 | Keys | Do |
 | --- | --- |
-| Ctrl+Shift+N | open a folder as a space |
+| Ctrl+Shift+N | new space |
 | Ctrl+Shift+T | new tab with a terminal |
 | Ctrl+Shift+B | new page in the panel |
 | Ctrl+Shift+D, E | terminal to the right, below |

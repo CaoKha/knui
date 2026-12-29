@@ -164,10 +164,10 @@ impl Workspace {
         // The shell can be in a folder that is deleted.
         if !stays
             && to.is_dir()
-            && let Some(to) = to.to_str()
+            && let Some(folder) = to.to_str()
         {
             self.changes += 1;
-            self.layout.move_space(pane, name(to), to.to_owned());
+            self.layout.move_space(pane, name(to), folder.to_owned());
         }
     }
 

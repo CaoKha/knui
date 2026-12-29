@@ -11,7 +11,7 @@ use crate::checkouts::{Checkout, Checkouts};
 use crate::icons;
 use crate::look::{BADGE, HEADING, LETTER, Look, NAME, PLAIN, SMALL};
 use crate::menu;
-use crate::shell::{self, Place, State};
+use crate::shell::{Place, State};
 use crate::usage;
 use crate::view::{LINE, TOP, button, name_field};
 
@@ -267,9 +267,9 @@ pub(crate) fn sidebar(s: &State, layout: &Layout, buttons: f32) -> El {
         .child(text("Knui").font(NAME).color(look.text));
     let add = button(
         look,
-        &icons::FOLDER_PLUS,
-        "Open a folder as a space",
-        |_, tx| shell::pick_folder(tx),
+        &icons::PLUS,
+        "New space",
+        |s: &mut State, tx: &mut Tx| s.new_space(tx),
     );
     let foot = row()
         .w_full()
@@ -413,11 +413,15 @@ fn twig(look: &Look, is_last: bool) -> El {
         .children(stem)
 }
 
+pub(crate) fn space_key(space: &Space) -> String {
+    let first = space.tabs()[0].root().panes().next();
+    format!("space-{}", first.map_or(0, |pane| pane.id.0))
+}
+
 /// `sign` stands before the name.
 fn space_line(s: &State, space: &Space, chosen: bool, sign: El) -> El {
     let look = s.look();
-    let (name, tabs) = (&space.name, space.tabs());
-    let first = tabs[0].root().panes().next().map_or(0, |pane| pane.id.0);
+    let name = &space.name;
     let focused = space.focused();
     // Nearly every space is on one of these, and a worktree has the name of its branch.
     let usual = |branch: &&str| {
@@ -433,7 +437,7 @@ fn space_line(s: &State, space: &Space, chosen: bool, sign: El) -> El {
             .truncate()
             .min_w(0.0)
     });
-    line(look, format!("space-{first}"), SPACE, chosen)
+    line(look, space_key(space), SPACE, chosen)
         .child(sign)
         .child(
             text(name.clone())

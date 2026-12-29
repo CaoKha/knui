@@ -402,7 +402,7 @@ fn offers(look: &Look) -> El {
 fn changes(look: &Look, panel: &Panel) -> El {
     let why = match (&panel.place, panel.root()) {
         (_, Some(root)) => return changes::list(look, &panel.changes, root),
-        (None, None) => "Open a folder to see what changed in it.",
+        (None, None) => "Open a space to see what changed in it.",
         (Some(_), None) => NO_REPOSITORY,
     };
     col().px(8.0).child(note(look, why.to_owned()))
@@ -420,7 +420,7 @@ fn list(
     let branch = read.and_then(|read| read.question.branch.as_deref());
     let problem = read.and_then(|read| read.problem.as_ref());
     let waits = match &panel.place {
-        None => Some("Open a folder to see its pull requests and issues."),
+        None => Some("Open a space to see its pull requests and issues."),
         Some(Place { root: None, .. }) => Some(NO_REPOSITORY),
         Some(_) => read.is_none().then_some("Asking GitHub…"),
     };

@@ -24,7 +24,6 @@ icons! {
     CROSS "cross"
     DASHED "dashed"
     DOCKER "docker"
-    FOLDER_PLUS "folder-plus"
     FORWARD "forward"
     GAUGE "gauge"
     GEMINI "gemini"

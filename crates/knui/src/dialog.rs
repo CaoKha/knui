@@ -388,7 +388,10 @@ impl State {
         match other {
             // Its shell went elsewhere since the user asked.
             _ if !is_in(its) => Some("The space is no longer in that worktree.".to_owned()),
-            Some(other) => Some(format!("The space {} is in this folder too.", other.name)),
+            Some(other) => Some(format!(
+                "Another space, {}, is in this folder too.",
+                other.name
+            )),
             None => None,
         }
     }
