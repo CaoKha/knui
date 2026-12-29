@@ -1093,6 +1093,8 @@ def tabs(pointer):
     check(f"and Escape keeps it: {names()}", names() == ["first", "second"] and len(programs()) == 2)
     deed(pointer, 1, "Close space", held=2)
     check(f"an Enter that is held from the menu ends nothing: {names()}", names() == ["first", "second"] and len(programs()) == 2)
+    # The app looks 20 times a second whether Enter is up again.
+    time.sleep(0.2)
     pointer.key(ENTER)
     wait_for("closed space", lambda: len(programs()) == 1, 5)
     check(f"and Enter ends it: {soon(names, ['first'])}", names() == ["first"])
