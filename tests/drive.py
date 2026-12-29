@@ -1801,6 +1801,44 @@ def worktrees(pointer):
     app.kill()
     gone("kill -9")
 
+    app = start("app", str(APP), str(new_folder("third")))
+    wait_for("fourth shell", lambda: len(programs()) == 4, 10)
+    settled(1)
+    deed(1, "New worktree")
+    pointer.type("other")
+    pointer.key(ENTER)
+    wait_for("fifth shell", lambda: len(programs()) == 5, 10)
+    settled(1)
+    screenshot("nested")
+    every = ["first", "second", "fix-login", "third", "other"]
+    now = lambda: every[layout()["shown"]]
+
+    def line(number, x=60):
+        """Clicks a line of the spaces, and says which space shows then."""
+        left, top, _, _ = window()
+        click_at(pointer, left + x, top + TOP + 32 + 4 + 33 * number + 16)
+        settled(0.7)
+        return now()
+
+    seen = names(), [line(at) for at in range(5)]
+    check(f"worktrees are under their repository, whenever they were opened: {seen}", seen == (every, ["first", "second", "fix-login", "other", "third"]))
+    ways = []
+    for key in (0xFF55, 0xFF55, 0xFF56, 0xFF56, 0xFF56):
+        pointer.key(CTRL, SHIFT, key)
+        settled(0.7)
+        ways.append(now())
+    check(f"the keys for the next space follow that order: {ways}", ways == ["other", "fix-login", "other", "third", "first"])
+    seen = [line(1, 256 - 8 - 8 - 6), line(2), line(3)]
+    screenshot("folded")
+    check(f"an arrow folds them: {seen}", seen == ["first", "third", "third"])
+    pointer.key(CTRL, SHIFT, 0xFF55)
+    settled(0.7)
+    screenshot("folded-shown")
+    seen = now(), line(2), line(3), line(1, 256 - 8 - 8 - 6), line(3)
+    check(f"but the shown one stays in sight: {seen}", seen == ("other", "other", "third", "third", "other"))
+    app.kill()
+    gone("kill -9")
+
 
 def removal(pointer):
     """A worktree from the first to the last day, by mouse and keyboard only."""

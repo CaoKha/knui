@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use knui_core::{Page, PaneId, Panel as Saved, View, ViewId};
 use rune::{Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, Waker, col, el, icon, row, text};
 
-use crate::branches;
 use crate::changes::{self, Changes};
+use crate::checkouts::Checkout;
 use crate::github::{
     self, Answer, Checks, GitHub, Issue, Lists, Problem, Pull, PullState, Question,
 };
@@ -151,7 +151,7 @@ impl Panel {
         let left = self.of(root).and_then(|read| {
             let asked = read.question.branch.as_deref();
             // What the caller knows can be older than the lists.
-            let moved = branch != asked && branches::branch(root).as_deref() != asked;
+            let moved = branch != asked && branch_of(root).as_deref() != asked;
             FRESH
                 .checked_sub(read.at.elapsed())
                 .filter(|_| !moved && !self.again)
@@ -161,7 +161,7 @@ impl Panel {
         }
         let question = Question {
             root: root.to_owned(),
-            branch: branches::branch(root),
+            branch: branch_of(root),
         };
         let github = self
             .github
@@ -206,6 +206,10 @@ impl Panel {
             problem,
         });
     }
+}
+
+fn branch_of(folder: &Path) -> Option<String> {
+    Checkout::of(folder)?.branch
 }
 
 fn root(folder: &Path) -> Option<PathBuf> {

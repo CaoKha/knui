@@ -8,7 +8,7 @@ use std::{env, mem, ptr};
 
 use knui_core::{
     Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View, ViewId,
-    name, repository,
+    name,
 };
 use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
 use rune::{
@@ -16,6 +16,7 @@ use rune::{
     Waker, icon,
 };
 
+use crate::checkouts::Checkout;
 use crate::icons;
 use crate::keyboard::Keyboard;
 use crate::look::Look;
@@ -23,9 +24,9 @@ use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
-use crate::removal::{self, Removal};
+use crate::removal::Removal;
 use crate::settings::Settings;
-use crate::sidebar::{self, Sidebar};
+use crate::sidebar::{self, Nest, Sidebar};
 use crate::terminal::Terminals;
 use crate::under::{Asks, Shows};
 use crate::view;
@@ -350,8 +351,10 @@ impl State {
             beside(way, pages.collect())
         };
         let spaces = |way: Way| {
-            let count = layout.spaces().len();
-            Some(layout.spaces()[way.from(layout.shown(), count)].focused())
+            let nests = self.sidebar.nests(layout);
+            let order: Vec<_> = nests.iter().flat_map(Nest::spaces).collect();
+            let at = order.iter().position(|at| *at == layout.shown())?;
+            Some(layout.spaces()[order[way.from(at, order.len())]].focused())
         };
         match shortcut {
             Shortcut::NextPane => in_sight(Way::Next),
@@ -689,11 +692,11 @@ impl State {
     pub(crate) fn offer_deeds(&mut self, pane: PaneId, at: PointerPress, tx: &mut Tx) {
         self.close_menu();
         let space = self.layout().and_then(|layout| layout.space_of(pane));
-        let repository = space.and_then(|space| repository(space.folder()));
+        let checkout = space.and_then(|space| Checkout::of(space.folder()));
         let mut deeds = Vec::new();
-        if let Some((_, git)) = repository {
+        if let Some(checkout) = checkout {
             deeds.extend([Some(Deed::NewWorktree), Some(Deed::OpenWorktree), None]);
-            if removal::is_linked(&git) {
+            if checkout.is_linked {
                 deeds.push(Some(Deed::RemoveWorktree));
             }
         }
@@ -879,16 +882,16 @@ impl State {
     /// changed a branch. Returns whether it has to be drawn again.
     fn update_sidebar(&mut self, happened: bool, tx: &mut Tx) -> bool {
         const TIMES: WakeKey = WakeKey::new(1);
-        const BRANCHES: WakeKey = WakeKey::new(2);
+        const CHECKOUTS: WakeKey = WakeKey::new(2);
         let Some(workspace) = self.core.workspace() else {
             return false;
         };
         let folders = workspace.layout().spaces().iter().map(Space::folder);
         let worked = self.panel.root().filter(|_| self.shows_list());
         let folders = folders.chain(worked);
-        let read = self.sidebar.branches.update(happened, folders);
+        let read = self.sidebar.checkouts.update(happened, folders);
         if let Err(pause) = read {
-            tx.wake_after_key(BRANCHES, pause);
+            tx.wake_after_key(CHECKOUTS, pause);
         }
         let mut panes = workspace.layout().panes();
         if !panes.any(|pane| self.activity(pane.id).is_some()) {
@@ -962,7 +965,8 @@ impl State {
         // Nobody looks at a window in the background.
         let shows = self.active && self.shows_list();
         let root = self.panel.root();
-        let branch = root.and_then(|root| self.sidebar.branches.of(root));
+        let checkout = root.and_then(|root| self.sidebar.checkouts.of(root));
+        let branch = checkout.and_then(|checkout| checkout.branch.as_deref());
         let (changed, left) = self.panel.update(branch, shows);
         if let Some(left) = left {
             tx.wake_after_key(LISTS, left);

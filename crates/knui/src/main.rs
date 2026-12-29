@@ -2,8 +2,8 @@
 
 mod ads;
 mod boxes;
-mod branches;
 mod changes;
+mod checkouts;
 mod engine;
 mod git;
 mod github;

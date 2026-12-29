@@ -298,6 +298,7 @@ pub(crate) mod tests {
     use std::{fs, process};
 
     use super::*;
+    use crate::checkouts::Checkout;
 
     /// A folder with a repository in it, in which one commit is made.
     pub(crate) struct Place(PathBuf);
@@ -345,7 +346,8 @@ pub(crate) mod tests {
     fn a_worktree_has_a_new_branch_or_one_that_is_there() {
         let place = Place::new("add");
         let trees = place.0.join("trees/app");
-        let on = |folder: &str| crate::branches::branch(Path::new(folder));
+        let on =
+            |folder: &str| Checkout::of(Path::new(folder)).and_then(|checkout| checkout.branch);
         let new = place.add("fix/a").unwrap();
         assert_eq!(Path::new(&new), trees.join("fix-a"));
         assert_eq!(on(&new).as_deref(), Some("fix/a"));

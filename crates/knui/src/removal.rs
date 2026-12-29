@@ -59,12 +59,6 @@ pub(crate) enum Removed {
     },
 }
 
-/// Whether a `.git` can be that of a worktree which is not the main one. Only git knows for sure.
-pub(crate) fn is_linked(git: &Path) -> bool {
-    let names = fs::read_to_string(git);
-    names.is_ok_and(|names| names.starts_with("gitdir: ") && names.contains("/worktrees/"))
-}
-
 impl Removal {
     /// Finds what would be lost with a worktree, or why it can't be removed. The programs that end with the
     /// `shells` are not in the way.
