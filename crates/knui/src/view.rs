@@ -4,6 +4,7 @@ use knui_core::{Direction, Node, Pane, PaneId, Space, State as Life, Tab};
 use knui_wire::Shortcut;
 use rune::{Cursor, Cx, El, Icon, TextEdit, Tx, col, el, icon, row, text};
 
+use crate::dialog;
 use crate::icons;
 use crate::look::{HEADING, Look, NAME, PLAIN, SAID};
 use crate::menu::{self, Menu};
@@ -64,6 +65,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .child(top(s, cx))
         .children(s.layout().and_then(|_| problem(s)))
+        .children(dialog::failures(s))
         .child(
             col()
                 .w_full()
@@ -74,12 +76,24 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .pb(GAP)
                 .child(main),
         );
+    let sidebar = sidebar.map(|layout| self::sidebar(s, layout, cx.chrome_insets().leading));
+    // A page in the panel would cover the dialog.
+    let before_panel = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .children(sidebar)
+        .child(work)
+        .children(
+            s.dialog
+                .as_ref()
+                .map(|asked| dialog::dialog(s.look(), asked)),
+        );
     row()
         .w_full()
         .h_full()
         .fill(s.look().chrome)
-        .children(sidebar.map(|layout| self::sidebar(s, layout, cx.chrome_insets().leading)))
-        .child(work)
+        .child(before_panel)
         .children(panel.into_iter().flatten())
         .child(Terminals::ruler())
         // A page would be laid out again for every frame that its pane takes to get there.

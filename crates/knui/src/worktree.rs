@@ -1,11 +1,13 @@
 //! The worktrees of a repository: folders that each have another branch of it. The user's own `git` makes
 //! them, with the user's settings and hooks, as it would in a terminal.
 
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, thread};
 
-use knui_core::repository;
 use rune::Waker;
 
 use crate::git::{self, Problem};
@@ -25,8 +27,8 @@ pub(crate) struct Worktrees {
 }
 
 /// Which question an answer is for.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Ticket(pub(crate) u32);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Ticket(u32);
 
 pub(crate) enum Question {
     /// `branch` as the user typed it. A new one starts from what `beside` has.
@@ -34,8 +36,8 @@ pub(crate) enum Question {
         beside: PathBuf,
         branch: String,
     },
-    /// Which others there are.
-    Others {
+    /// Which ones there are.
+    All {
         beside: PathBuf,
     },
     /// What would be lost with the one that has this folder. The space with these `shells` closes first.
@@ -53,18 +55,30 @@ pub(crate) struct Answer {
 
 pub(crate) enum Found {
     New(Result<New, Problem>),
-    Others(Result<Vec<Worktree>, Problem>),
+    All(Result<Vec<Listed>, Problem>),
     Loss(Result<Removal, Problem>),
     Removed(Removed),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Worktree {
     pub(crate) folder: String,
     /// None if a commit is checked out without one.
     pub(crate) branch: Option<String>,
     /// Why the user told git to keep it.
     pub(crate) locked: Option<String>,
+    /// The commit that is checked out.
+    pub(crate) commit: Option<String>,
+}
+
+/// A worktree in the list of those that can be opened.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub(crate) worktree: Worktree,
+    /// Whether the others were made beside it.
+    pub(crate) is_main: bool,
+    /// When its last commit was made.
+    pub(crate) committed: Option<SystemTime>,
 }
 
 /// A worktree that git made.
@@ -99,6 +113,12 @@ impl Worktrees {
 
     pub(crate) fn ask(&mut self, question: Question) -> Ticket {
         let ticket = self.ticket();
+        self.ask_as(ticket, question);
+        ticket
+    }
+
+    /// Asks with a ticket from before.
+    pub(crate) fn ask_as(&self, ticket: Ticket, question: Question) {
         let (to, wake) = (self.to.clone(), self.wake.clone());
         thread::spawn(move || {
             let found = question.answer();
@@ -106,7 +126,6 @@ impl Worktrees {
                 wake();
             }
         });
-        ticket
     }
 
     /// One that no other question has.
@@ -123,15 +142,17 @@ impl Worktrees {
 impl Question {
     fn answer(self) -> Found {
         match self {
-            Self::New { beside, branch } => {
-                let home = env::home_dir().unwrap_or_default();
-                Found::New(add(&beside, &branch, &home.join(FOLDER)))
-            }
-            Self::Others { beside } => Found::Others(others(&beside)),
+            Self::New { beside, branch } => Found::New(add(&beside, &branch, &folder())),
+            Self::All { beside } => Found::All(all(&beside)),
             Self::Loss { folder, shells } => Found::Loss(Removal::look(&folder, &shells)),
             Self::Remove(removal) => Found::Removed(removal.remove()),
         }
     }
+}
+
+/// In which each repository has a folder with its worktrees.
+pub(crate) fn folder() -> PathBuf {
+    env::home_dir().unwrap_or_default().join(FOLDER)
 }
 
 /// Makes a worktree in a folder of the repository's name.
@@ -218,17 +239,43 @@ impl<'a> Start<'a> {
     }
 }
 
-/// All worktrees of the repository but the one that `beside` is in.
-fn others(beside: &Path) -> Result<Vec<Worktree>, Problem> {
-    let real = |folder: &Path| folder.canonicalize().ok();
-    let here = repository(beside).and_then(|(root, _)| real(root));
+/// All worktrees of the repository: the main one, then those with the latest commits.
+fn all(beside: &Path) -> Result<Vec<Listed>, Problem> {
     let mut all = list(beside)?;
+    let main = all.first().map(|main| main.folder.clone());
     // git also names folders that are gone, and its own ones.
-    all.retain(|worktree| {
-        let folder = Path::new(&worktree.folder);
-        folder.join(".git").exists() && real(folder) != here
+    all.retain(|worktree| Path::new(&worktree.folder).join(".git").exists());
+    let commits = all.iter().filter_map(|worktree| worktree.commit.as_deref());
+    let times = commit_times(beside, commits);
+    let all = all.into_iter().map(|worktree| Listed {
+        is_main: Some(&worktree.folder) == main.as_ref(),
+        committed: worktree
+            .commit
+            .as_ref()
+            .and_then(|commit| times.get(commit).copied()),
+        worktree,
     });
+    let mut all: Vec<_> = all.collect();
+    all.sort_by_key(|listed| (!listed.is_main, Reverse(listed.committed)));
     Ok(all)
+}
+
+/// When each of these commits was made. Those that git can't tell are missing.
+fn commit_times<'a>(
+    beside: &Path,
+    commits: impl Iterator<Item = &'a str>,
+) -> HashMap<String, SystemTime> {
+    // Before its first commit, a worktree has only zeros.
+    let commits = commits.filter(|commit| commit.contains(|digit| digit != '0'));
+    let args = ["log", "--no-walk", "--format=%H %ct"].into_iter();
+    let args: Vec<_> = args.chain(commits).collect();
+    let said = run(beside, &args).unwrap_or_default();
+    let times = said.lines().filter_map(|line| {
+        let (commit, seconds) = line.split_once(' ')?;
+        let since = Duration::from_secs(seconds.parse().ok()?);
+        Some((commit.to_owned(), UNIX_EPOCH + since))
+    });
+    times.collect()
 }
 
 /// All that git knows of the repository.
@@ -244,10 +291,12 @@ fn parse(said: &str) -> Vec<Worktree> {
     let entries = said.split("\0\0").filter_map(|entry| {
         let mut lines = entry.split('\0');
         let folder = lines.next()?.strip_prefix("worktree ")?.to_owned();
-        let (mut branch, mut locked) = (None, None);
+        let (mut branch, mut locked, mut commit) = (None, None, None);
         for line in lines {
             if let Some(name) = line.strip_prefix("branch refs/heads/") {
                 branch = Some(name.to_owned());
+            } else if let Some(name) = line.strip_prefix("HEAD ") {
+                commit = Some(name.to_owned());
             } else if let Some(why) = line.strip_prefix("locked") {
                 locked = Some(why.trim_start().to_owned());
             }
@@ -256,13 +305,14 @@ fn parse(said: &str) -> Vec<Worktree> {
             folder,
             branch,
             locked,
+            commit,
         })
     });
     entries.collect()
 }
 
 /// The name of a repository, by the folder that all its worktrees share.
-fn project(common: &Path) -> &Path {
+pub(crate) fn project(common: &Path) -> &Path {
     let hidden = common
         .file_name()
         .is_some_and(|name| name == ".git" || name == ".bare");
@@ -415,21 +465,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_others_are_those_that_are_there() {
-        let place = Place::new("others");
+    fn all_worktrees_that_are_there_are_listed_the_last_used_first() {
+        let place = Place::new("all");
         let main = place.main().to_str().unwrap().to_owned();
         let [a, b, gone] = ["a", "b", "gone"].map(|branch| place.add(branch).unwrap());
+        let later = ["-c", "user.name=a", "-c", "user.email=a", "commit", "-q"];
+        let later = [&later[..], &["--allow-empty", "--no-gpg-sign", "-m", "b"]].concat();
+        std::thread::sleep(Duration::from_millis(1100));
+        run(Path::new(&b), &later).unwrap();
         run(Path::new(&b), &["checkout", "-q", "--detach"]).unwrap();
         fs::remove_dir_all(&gone).unwrap();
-        let worktree = |folder: String, branch: Option<&str>| Worktree {
-            folder,
-            branch: branch.map(str::to_owned),
-            locked: None,
-        };
-        let from_main = others(&place.main().join("src")).unwrap();
-        let from_a = others(Path::new(&a)).unwrap();
-        assert_eq!(from_main, [worktree(a, Some("a")), worktree(b, None)]);
-        assert_eq!(from_a[0], worktree(main, Some("main")));
+        let all = all(Path::new(&a)).unwrap();
+        let seen = all.iter().map(|listed| {
+            let Worktree { folder, branch, .. } = &listed.worktree;
+            (&**folder, branch.as_deref(), listed.is_main)
+        });
+        let seen: Vec<_> = seen.collect();
+        let expected = [
+            (&*main, Some("main"), true),
+            (&*b, None, false),
+            (&*a, Some("a"), false),
+        ];
+        assert_eq!(seen, expected);
+        assert!(all.iter().all(|listed| listed.committed.is_some()));
     }
 
     #[test]
@@ -437,8 +495,10 @@ pub(crate) mod tests {
         let place = Place::new("inner");
         let at = |name: &str| place.0.join(name).to_str().unwrap().to_owned();
         let folders = |beside: &str| {
-            let others = others(Path::new(&at(beside))).unwrap();
-            others.into_iter().map(|one| one.folder).collect::<Vec<_>>()
+            let all = all(Path::new(&at(beside))).unwrap();
+            assert!(all.iter().all(|listed| !listed.is_main));
+            let folders = all.into_iter().map(|listed| listed.worktree.folder);
+            folders.collect::<Vec<_>>()
         };
         // The files of git are elsewhere, as those of a submodule are.
         place.git(&["init", "-q", "--separate-git-dir", &at("git"), &at("apart")]);
@@ -461,9 +521,7 @@ pub(crate) mod tests {
         // Such as on a disk that is not there.
         place.git(&["-C", &bare, "worktree", "lock", &at("around/locked")]);
         fs::remove_dir_all(at("around/locked")).unwrap();
-        assert_eq!(folders("around"), [at("around/a")]);
-        std::os::unix::fs::symlink(at("around"), at("link")).unwrap();
-        assert_eq!(folders("link/a"), [""; 0]);
+        assert_eq!(folders("around/a"), [at("around/a")]);
     }
 
     #[test]

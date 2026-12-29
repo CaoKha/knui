@@ -8,6 +8,7 @@ use rune::NativeView;
 use rune::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
+use x11_dl::keysym::{XK_KP_Enter, XK_Return};
 use x11_dl::xlib::{
     AnyKey, AnyModifier, Button1Mask, Button2Mask, Button3Mask, Display, False, GrabModeAsync,
     Window, XA_WINDOW, XClassHint, Xlib,
@@ -22,6 +23,30 @@ pub(crate) struct Keyboard {
     claimed: bool,
     /// Whether the user presses something of the app, perhaps with the pointer over a page by now.
     pressed: bool,
+}
+
+/// Whether Enter is down. A window hears nothing of that if it went down in another one, such as a menu.
+pub(crate) fn enter_is_down() -> bool {
+    let Ok(xlib) = Xlib::open() else {
+        return false;
+    };
+    let mut down = [0; 32];
+    // SAFETY: the display is this function's own, and is closed once after its last use. X11 writes a
+    // bit for each of the 256 keys.
+    let enters = unsafe {
+        let display = (xlib.XOpenDisplay)(ptr::null());
+        if display.is_null() {
+            return false;
+        }
+        (xlib.XQueryKeymap)(display, down.as_mut_ptr());
+        let enters = [XK_Return, XK_KP_Enter];
+        let enters = enters.map(|key| (xlib.XKeysymToKeycode)(display, key.into()));
+        (xlib.XCloseDisplay)(display);
+        enters
+    };
+    let is_down = |key: u8| down[usize::from(key / 8)] as u8 & 1 << (key % 8) != 0;
+    // X11 has 0 for a key that is not there.
+    enters.into_iter().any(|key| key != 0 && is_down(key))
 }
 
 struct AppWindow {

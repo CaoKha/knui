@@ -9,6 +9,9 @@ pub(crate) const NAME: TextStyle = TextStyle::new(14.0, 500.0);
 pub(crate) const PLAIN: TextStyle = TextStyle::new(14.0, 400.0);
 /// What a page says or saves.
 pub(crate) const SAID: TextStyle = TextStyle::new(13.0, 500.0);
+/// The title of a dialog, and what it says.
+pub(crate) const TITLE: TextStyle = TextStyle::new(13.0, 600.0);
+pub(crate) const TOLD: TextStyle = TextStyle::new(13.0, 400.0);
 /// Everything beside them.
 pub(crate) const SMALL: TextStyle = TextStyle::new(12.0, 400.0);
 /// Headings, and names on a tab.

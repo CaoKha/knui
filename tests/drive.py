@@ -928,7 +928,6 @@ def tabs(pointer):
     pointer.key(ENTER)
     soon(called, "late")
     check(f"also when it ends before the pick: {called()}", goes_on("late"))
-    deed(pointer, 1, "New worktree")
     pick_rename(pointer, *in_tab)
     pointer.type("typed")
     pick_rename(pointer, *in_list)
@@ -1088,14 +1087,15 @@ def tabs(pointer):
     time.sleep(1)
     screenshot("closing")
     check(f"closing a space with a program asks first: {names()}", names() == ["first", "second"])
-    answer = lines[1] + 16 + 1 + 8 + 15 + 8 + 12
-    click_at(pointer, left + 256 - 8 - 8 - 70, answer)
+    pointer.key(ESCAPE)
+    pointer.key(ENTER)
     time.sleep(1)
-    check(f"and Cancel keeps it: {names()}", names() == ["first", "second"] and len(programs()) == 2)
-    deed(pointer, 1, "Close space")
-    click_at(pointer, left + 256 - 8 - 8 - 20, answer)
+    check(f"and Escape keeps it: {names()}", names() == ["first", "second"] and len(programs()) == 2)
+    deed(pointer, 1, "Close space", held=2)
+    check(f"an Enter that is held from the menu ends nothing: {names()}", names() == ["first", "second"] and len(programs()) == 2)
+    pointer.key(ENTER)
     wait_for("closed space", lambda: len(programs()) == 1, 5)
-    check(f"and Close ends it: {soon(names, ['first'])}", names() == ["first"])
+    check(f"and Enter ends it: {soon(names, ['first'])}", names() == ["first"])
     pointer.type("sleep 100 &")
     pointer.key(ENTER)
     time.sleep(1)
@@ -1103,6 +1103,7 @@ def tabs(pointer):
     time.sleep(1)
     screenshot("closing-job")
     check(f"a program in the background counts too: {names()}", names() == ["first"])
+    pointer.key(ESCAPE)
     pointer.type("kill %1")
     pointer.key(ENTER)
     time.sleep(1)
@@ -1686,18 +1687,24 @@ def themes(pointer):
     check(f"with an unknown theme it has the first one, and a line over the pane says so: {seen}", seen == ("1e2030", "1e2030"))
 
 
-def deed(pointer, space, name):
-    """Picks what a right click on a space offers. That one of a worktree is a file."""
+def deed(pointer, space, name, held=0):
+    """Picks what a right click on a space offers, with the mouse, or with Enter that is held for so many seconds."""
     left, top, _, _ = window()
     folder = pathlib.Path(layout()["spaces"][space]["folder"])
-    # The folders of the tests are in the repository of Knui.
+    # That one of a worktree is a file. The folders of the tests are in the repository of Knui.
     git = next(git for git in (folder / ".git" for folder in (folder, *folder.parents)) if git.exists())
     # A line is before what closes.
     down = {"New worktree": 0, "Open worktree": 28, "Remove worktree": 65, "Close space": 93 if git.is_file() else 65}
     x, y = left + 60, top + TOP + 32 + 4 + 33 * space + 16
     click_at(pointer, x, y, 0x111)
     screenshot(f"menu-{'worktree' if git.is_file() else 'space'}")
-    click_at(pointer, x + 60, y + 5 + down[name] + 14)
+    at = x + 60, y + 5 + down[name] + 14
+    if not held:
+        return click_at(pointer, *at)
+    pointer.move(*at)
+    settled(0.3)
+    with pointer.held(ENTER):
+        time.sleep(held)
 
 
 def in_repository(pointer):
@@ -1718,14 +1725,14 @@ def in_repository(pointer):
     pointer.key(ESCAPE)
     time.sleep(1.5)
     names = lambda: [space["name"] for space in layout()["spaces"]]
-    left, top, _, _ = window()
 
-    def open_other(space, number):
-        """Opens a worktree from the list under a space."""
+    def open_other(space, pick):
+        """Opens the worktree that `pick` chooses in the list for a space."""
         deed(pointer, space, "Open worktree")
+        settled(1)
         now = lambda: (names(), layout()["shown"])
         before = now()
-        click_at(pointer, left + 60, top + TOP + 32 + 4 + 33 * (space + 1) + 8 + 28 * number + 14)
+        pick()
         soon(lambda: now() != before, True)
         settled(1.5)
         return now()
@@ -1739,21 +1746,28 @@ def worktrees(pointer):
     first, second = (K / ".local/r/h" / name for name in ("first", "second"))
     left, top, _, _ = window()
     deed(1, "Open worktree")
-    settled(0.5)
-    screenshot("none")
+    settled(1)
+    screenshot("only")
+    pointer.key(ESCAPE)
     deed(1, "New worktree")
+    settled(0.5)
+    screenshot("new")
     pointer.type("no good")
     screenshot("typed")
     pointer.key(ENTER)
     time.sleep(1.5)
     screenshot("failed")
     check(f"git says why there is no worktree: {names()}", names() == ["first", "second"] and not trees.exists())
-    deed(1, "New worktree")
     pointer.key(ESCAPE)
-    pointer.type("echo hello > keys")
+    pointer.type("touch escape")
     pointer.key(ENTER)
-    wait_for("keys back in the terminal", lambda: (first / "keys").exists(), 5)
-    check("Escape gives the keys back to the terminal", True)
+    wait_for("keys back in the terminal", lambda: (first / "escape").exists(), 5)
+    deed(1, "New worktree")
+    click_at(pointer, left + SIDEBAR + 40, top + TOP + 100)
+    pointer.type("touch press")
+    pointer.key(ENTER)
+    wait_for("keys back in the terminal", lambda: (first / "press").exists(), 5)
+    check("Escape and a press beside the dialog give the keys back to the terminal", True)
     deed(1, "New worktree")
     pointer.type("fix/login")
     pointer.key(ENTER)
@@ -1766,13 +1780,16 @@ def worktrees(pointer):
     check(f"a new worktree opens as a space, with its branch: {names()}, {space['folder']}, {branch}",
           names() == ["first", "second", "fix-login"] and space["folder"] == str(trees / "fix-login") and branch == "fix/login" and layout()["shown"] == 2)
 
-    # While git works, the user types another branch: that stays, and what went wrong shows too.
+    # While git works, the user hides the dialog and types another branch: that stays, and what went wrong shows too.
     hook = second / ".git/hooks/post-checkout"
-    hook.write_text("#!/bin/sh\nsleep 6\necho no install >&2\nexit 1\n")
+    hook.write_text("#!/bin/sh\nsleep 6\nseq 1 40 >&2\necho no install >&2\nexit 1\n")
     hook.chmod(0o755)
     deed(1, "New worktree")
     pointer.type("slow")
     pointer.key(ENTER)
+    settled(0.5)
+    screenshot("works")
+    pointer.key(ESCAPE)
     deed(1, "New worktree")
     pointer.type("typed ")
     wait_for("space of the slow worktree", lambda: len(programs()) == 4, 10)
@@ -1783,7 +1800,12 @@ def worktrees(pointer):
     wait_for("closed space of the slow worktree", lambda: len(programs()) == 3, 5)
     check(f"a hook that fails doesn't hide its worktree: {names()}", names() == ["first", "second", "fix-login"] and (trees / "slow/.git").exists())
     screenshot("hook")
-    click_at(pointer, left + 256 - 8 - 8 - 20, top + TOP + 32 + 4 + 33 * 2 + 8 + 15 + 8 + 12)
+    bar = lambda: bytes(picture(left + SIDEBAR + 20, top + TOP + 80, 200, 28).get_pixels())
+    was = bar()
+    click_at(pointer, right_side() - 16 - 15, top + TOP + 4 + 80)
+    settled(0.5)
+    check("what git said is in a line over the panes until OK", bar() != was)
+    screenshot("hidden")
     deed(1, "New worktree")
     pointer.key(CTRL, SHIFT, ord("t"))
     wait_for("new terminal", lambda: len(programs()) == 4, 5)
@@ -1796,7 +1818,25 @@ def worktrees(pointer):
     wait_for("closed space", lambda: len(programs()) == 2, 5)
     check(f"the menu of a space closes it: {names()}", names() == ["first", "second"])
     three = ["first", "second", "fix-login"]
-    opened = [open_other(1, 0), open_other(2, 0), open_other(1, 0)]
+
+    def with_keys():
+        screenshot("list")
+        pointer.key(0xFF54)
+        settled(0.3)
+        screenshot("chosen")
+        pointer.key(ENTER)
+
+    def with_mouse():
+        _, _, wide, high = window()
+        # The first line of the list is in the middle of the window, but for half a dialog.
+        click_at(pointer, left + wide // 2, top + high // 2 - 240 + 16 + 16 + 10 + 32 + 10 + 22)
+
+    def typed():
+        pointer.type("fix")
+        settled(0.3)
+        screenshot("filtered")
+        pointer.key(ENTER)
+    opened = [open_other(1, with_keys), open_other(2, with_mouse), open_other(1, typed)]
     check(f"a worktree that is there opens too, and only once: {opened}", opened == [(three, 2), (three, 1), (three, 2)])
     app.kill()
     gone("kill -9")
@@ -1836,6 +1876,27 @@ def worktrees(pointer):
     screenshot("folded-shown")
     seen = now(), line(2), line(3), line(1, 256 - 8 - 8 - 6), line(3)
     check(f"but the shown one stays in sight: {seen}", seen == ("other", "other", "third", "third", "other"))
+
+    # A page would cover the dialog.
+    pointer.key(CTRL, SHIFT, ord("b"))
+    pointer.type(f"{SITE}/page/still")
+    pointer.key(ENTER)
+    wait_for("page", page_processes, 5)
+    time.sleep(1)
+    left, top, _, high = window()
+    middle = lambda: bytes(picture(left + SIDEBAR + 20, top + high // 2 - 60, 200, 120).get_pixels())
+    was = middle()
+    deed(1, "New worktree")
+    settled(0.5)
+    screenshot("beside")
+    seen = middle() != was
+    click_at(pointer, right_side() - 100, top + high // 2)
+    settled(0.5)
+    pointer.type("touch stray")
+    pointer.key(ENTER)
+    time.sleep(0.5)
+    stray = [folder for folder in (second, *trees.iterdir()) if (folder / "stray").exists()]
+    check(f"the dialog is beside a page, and a press on that closes it and gives it the keyboard: {stray}", seen and middle() == was and not stray)
     app.kill()
     gone("kill -9")
 
@@ -1843,13 +1904,7 @@ def worktrees(pointer):
 def removal(pointer):
     """A worktree from the first to the last day, by mouse and keyboard only."""
     app, git, trees, names, deed, open_other = in_repository(pointer)
-    left, top, _, _ = window()
     tree, two = trees / "fix-login", ["first", "second"]
-
-    def answer(lines, right):
-        """Presses a button under a question with this many lines about the last space."""
-        click_at(pointer, left + 256 - 8 - 8 - right, top + TOP + 32 + 4 + 33 * len(names()) + 8 + 15 * lines + 8 + 12)
-        time.sleep(1)
 
     deed(1, "New worktree")
     pointer.type("fix/login")
@@ -1859,7 +1914,7 @@ def removal(pointer):
     deed(2, "Close space")
     wait_for("closed space", lambda: len(programs()) == 2, 5)
     check(f"closing its space keeps a worktree: {names()}", names() == two and tree.exists())
-    check(f"and it opens again: {open_other(1, 0)}", names() == [*two, "fix-login"])
+    check(f"and it opens again: {open_other(1, lambda: (pointer.type('fix'), pointer.key(ENTER)))}", names() == [*two, "fix-login"])
     pointer.type("echo .env > .gitignore; echo secret > .env; sleep 100")
     pointer.key(ENTER)
     time.sleep(1)
@@ -1867,25 +1922,27 @@ def removal(pointer):
     time.sleep(1)
     screenshot("asks")
     before = programs()
-    answer(7, 94)
-    # The other button is gone too.
-    answer(7, 31)
-    check(f"Cancel keeps a worktree with its program: {names()}", programs() == before and len(names()) == 3 and (tree / ".env").exists())
+    pointer.key(ESCAPE)
+    pointer.key(ENTER)
+    time.sleep(1)
+    check(f"Escape keeps a worktree with its program: {names()}", programs() == before and len(names()) == 3 and (tree / ".env").exists())
     deed(2, "Remove worktree")
     time.sleep(1)
     (tree / "late").write_text("nobody has heard of this")
-    answer(7, 31)
+    pointer.key(ENTER)
     wait_for("question again, with a new shell", lambda: len(programs()) == 3 and programs() != before, 10)
     time.sleep(1)
     screenshot("again")
     check(f"nothing goes that the question had not: {names()}", (tree / "late").exists() and (tree / ".env").exists())
-    answer(6, 31)
+    # The word at the end of the dialog.
+    left, top, wide, high = window()
+    click_at(pointer, left + wide // 2 + 105, top + high // 2 + 91)
     wait_for("removed worktree", lambda: not tree.exists(), 10)
     soon(names, two)
     settled(1)
     screenshot("removed")
     left_over = git("worktree", "list", "--porcelain").count("worktree "), git("branch", "--list", "fix/login").strip()
-    check(f"Remove deletes the folder and closes the space, and the branch stays: {names()}, {left_over}",
+    check(f"the word for Enter deletes the folder and closes the space, and the branch stays: {names()}, {left_over}",
           names() == two and len(programs()) == 2 and left_over == (1, "fix/login"))
     app.kill()
     gone("kill -9")

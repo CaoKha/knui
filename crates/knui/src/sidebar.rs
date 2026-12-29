@@ -12,7 +12,6 @@ use crate::icons;
 use crate::look::{BADGE, HEADING, LETTER, Look, NAME, PLAIN, SMALL};
 use crate::menu;
 use crate::shell::{self, Place, State};
-use crate::under::{self, Under};
 use crate::view::{LINE, TOP, button, name_field};
 
 pub(crate) const WIDTH: f32 = 256.0;
@@ -41,7 +40,6 @@ pub(crate) struct Sidebar {
     pub(crate) checkouts: Checkouts,
     /// The repositories whose worktrees are out of sight, by the `.git` that they share.
     folded: Vec<PathBuf>,
-    pub(crate) under: Vec<Under>,
     /// When the times of the agents were drawn.
     drawn: Option<Instant>,
 }
@@ -354,22 +352,13 @@ fn nest_lines(s: &State, layout: &Layout, nest: &Nest) -> Vec<El> {
     let mut in_sight = worktrees.clone();
     in_sight.retain(|at| !is_folded || *at == layout.shown());
     let hidden = worktrees.len() - in_sight.len();
-    let line = |at: usize, sign, after| {
-        let space = &layout.spaces()[at];
-        let under = s.sidebar.under.iter().filter(move |under| {
-            let of = under.space(layout);
-            of.is_some_and(|of| std::ptr::eq(of, space))
-        });
-        let line = space_line(s, space, at == layout.shown(), sign).children(after);
-        iter::once(line).chain(under.map(|under| under::under(look, under)))
-    };
+    let line = |at: usize, sign| space_line(s, &layout.spaces()[at], at == layout.shown(), sign);
     let arrow = repository.map(|repository| fold(look, repository, is_folded, hidden));
-    let mut lines: Vec<_> = line(*space, monogram(look, &top.name), arrow).collect();
+    let top = line(*space, monogram(look, &top.name)).children(arrow);
     let last = in_sight.last().copied();
-    for at in in_sight {
-        lines.extend(line(at, twig(look, Some(at) == last), None));
-    }
-    lines
+    let worktrees = in_sight.into_iter();
+    let worktrees = worktrees.map(|at| line(at, twig(look, Some(at) == last)));
+    iter::once(top).chain(worktrees).collect()
 }
 
 /// Folds the worktrees of a repository, or shows them again. Folded, it has the number of those `hidden`.
@@ -415,9 +404,10 @@ fn twig(look: &Look, is_last: bool) -> El {
         .size(16.0, 16.0)
         .ml(INDENT)
         .center()
-        .children(stem)
         .child(turn)
         .child(icon(&icons::GIT_BRANCH, 14.0).color(look.dim))
+        // Last, as Rune would turn it into the next one when it goes.
+        .children(stem)
 }
 
 /// `sign` stands before the name.
@@ -533,7 +523,8 @@ fn agent_line(s: &State, agent: &Agent, chosen: bool) -> El {
         .on_secondary_press(move |s: &mut State, at, tx| s.offer_name(pane, Place::Agents, at, tx))
 }
 
-fn duration(time: Duration) -> String {
+/// In one number, of its largest unit.
+pub(crate) fn duration(time: Duration) -> String {
     let minutes = time.as_secs() / 60;
     match minutes {
         0 => "<1m".to_owned(),

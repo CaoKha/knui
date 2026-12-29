@@ -17,6 +17,7 @@ use rune::{
 };
 
 use crate::checkouts::Checkout;
+use crate::dialog::{Closing, Dialog};
 use crate::icons;
 use crate::keyboard::Keyboard;
 use crate::look::Look;
@@ -24,14 +25,12 @@ use crate::menu::{Choice, Deed, Menu, Menus, Offer, Pick as New};
 use crate::notices::Notices;
 use crate::page as bar;
 use crate::panel::{self, Panel};
-use crate::removal::Removal;
 use crate::settings::Settings;
 use crate::sidebar::{self, Nest, Sidebar};
 use crate::terminal::Terminals;
-use crate::under::{Asks, Shows};
 use crate::view;
 use crate::web::{Asked, Change, Files, Page, PageMenu, Web, selected};
-use crate::worktree::Worktrees;
+use crate::worktree::{Ticket, Worktrees};
 
 /// How soon to look again for a page's window, which Rune makes with the first frame that has the page.
 const WINDOW_CHECK: Duration = Duration::from_millis(10);
@@ -47,8 +46,10 @@ pub(crate) struct State {
     pub(crate) panel: Panel,
     pub(crate) menus: Menus,
     pub(crate) worktrees: Worktrees,
-    /// What to remove once these panes are closed.
-    pub(crate) removals: Vec<(Vec<PaneId>, Removal)>,
+    pub(crate) removals: Vec<Closing>,
+    pub(crate) dialog: Option<Dialog>,
+    /// What git could not do for a dialog that is closed.
+    pub(crate) failures: Vec<(Ticket, String)>,
     notices: Notices,
     /// A menu that opens once no mouse button is down, as a page keeps the mouse until then.
     next_menu: Option<PageMenu>,
@@ -108,19 +109,22 @@ pub(crate) enum Part {
     Content,
     /// The field for the page's address, or for the name of the terminal's tab.
     Typed,
-    /// The field under the space, for the branch of a new worktree.
-    Branch,
+    /// The dialog over the panes, or the field in it.
+    Dialog,
     /// What takes the answer to a question of the page.
     Answer(QuestionId),
 }
 
 impl Part {
+    /// There is one dialog at a time.
+    pub(crate) const DIALOG: &str = "dialog";
+
     /// The key of its element.
     pub(crate) fn key(self, pane: PaneId) -> String {
         match self {
             Self::Content => format!("pane-{}", pane.0),
             Self::Typed => format!("typed-{}", pane.0),
-            Self::Branch => format!("branch-{}", pane.0),
+            Self::Dialog => Self::DIALOG.to_owned(),
             Self::Answer(id) => format!("answer-{}-{}", pane.0, id.0),
         }
     }
@@ -155,6 +159,8 @@ impl State {
             menus: Menus::new(wake.clone()),
             worktrees: Worktrees::new(wake.clone()),
             removals: Vec::new(),
+            dialog: None,
+            failures: Vec::new(),
             notices: Notices::new(),
             next_menu: None,
             web,
@@ -214,26 +220,11 @@ impl State {
         }
     }
 
-    /// Closes the space of a pane, or asks first if that ends a program that the user has not `agreed` to end.
-    pub(crate) fn close_space(&mut self, pane: PaneId, agreed: &[String], tx: &mut Tx) {
-        let Some(workspace) = self.core.workspace() else {
-            return;
-        };
-        let space = workspace.layout().space_of(pane);
-        let programs = space.map_or_else(Vec::new, |space| workspace.at_work(space));
-        if programs.iter().all(|program| agreed.contains(program)) {
-            self.clear_under(pane);
-            return self.change(tx, |layout| layout.close_space(pane));
-        }
-        self.put_under(pane, Shows::Asks(Asks::Close(programs)), tx);
-    }
-
     /// Shows a terminal or a page and gives it the keyboard.
     pub(crate) fn go(&mut self, pane: PaneId, tx: &mut Tx) {
         if self.chosen() == Some(pane) {
             // Perhaps something else in the window had the keyboard.
-            self.focused = None;
-            tx.request_poll();
+            self.refocus(tx);
         } else {
             self.change(tx, |layout| layout.focus(pane));
         }
@@ -257,9 +248,14 @@ impl State {
     /// Something lost the keyboard. After a press on what takes no keys, the pane gets it back.
     pub(crate) fn left(&mut self, tx: &mut Tx) {
         if self.active && tx.focused().is_none() {
-            self.focused = None;
-            tx.request_poll();
+            self.refocus(tx);
         }
+    }
+
+    /// Gives the keyboard to what should have it now.
+    pub(crate) fn refocus(&mut self, tx: &mut Tx) {
+        self.focused = None;
+        tx.request_poll();
     }
 
     /// The pane whose terminal or page has the keyboard, as far as Rune knows.
@@ -289,7 +285,7 @@ impl State {
     }
 
     pub(crate) fn run(&mut self, shortcut: Shortcut, tx: &mut Tx) {
-        self.withdraw_branch(tx);
+        self.close_dialog(tx);
         if shortcut == Shortcut::NewSpace {
             return pick_folder(tx);
         }
@@ -425,7 +421,7 @@ impl State {
 
     /// Makes room for something else to type. A name that was typed until now counts.
     fn end_typed(&mut self, tx: &mut Tx) {
-        self.withdraw_branch(tx);
+        self.close_dialog(tx);
         if let Some(old) = self.typed.take() {
             self.change(tx, |layout| layout.name_tab(old.pane, &old.edit.text));
         }
@@ -659,6 +655,10 @@ impl State {
                 if self.menus.question().is_some() {
                     self.close_menu();
                 }
+                if self.dialog.is_some() {
+                    self.close_dialog(tx);
+                    self.change(tx, |layout| layout.focus(pane(page)));
+                }
                 tx.focus_when_shown(Part::Content.key(pane(page)), false);
             }
             Change::TabbedOut { page, backward } => {
@@ -770,8 +770,8 @@ impl State {
 
     /// What should have the keyboard.
     fn wanted_focus(&self) -> Option<(PaneId, Part)> {
-        if let Some(pane) = self.types_branch() {
-            return Some((pane, Part::Branch));
+        if let Some(dialog) = &self.dialog {
+            return Some((dialog.pane()?, Part::Dialog));
         }
         let pane = self.chosen()?;
         let question = self.web.page(page(pane)).and_then(Page::question);
@@ -1102,6 +1102,7 @@ pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.update_settings(tx);
     changed |= s.hear_git(tx);
+    s.watch_enter(tx);
     s.remove_closed(tx);
     let mut changes = mem::take(&mut s.changes);
     if s.web.update(&mut changes) {
