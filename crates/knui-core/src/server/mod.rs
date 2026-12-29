@@ -199,6 +199,8 @@ impl Server {
         let links = mem::take(&mut self.unknown);
         if *events {
             self.follow();
+            // A script can ask next, and one that starts again is not there in between.
+            self.settle();
         }
         if *app {
             self.hear();

@@ -269,7 +269,20 @@ fn shell_of_user(app: &mut App, folder: &Path) {
     assert_eq!(view.text().join("\n"), before);
     println!("PASS: a script waits for what the user's shell runs");
     drop(view);
-    app.close(pane);
+
+    let address = pane.address();
+    said(&["send", &address, "sleep 1000"]);
+    thread::scope(|scope| {
+        let wait = scope.spawn(|| said(&["wait", &address, "--timeout", "10"]));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!wait.is_finished());
+        app.close(pane);
+        wait.join().unwrap();
+    });
+    for address in [&*address, "t999999"] {
+        assert!(refused(&["wait", address]).contains("there is no terminal"));
+    }
+    println!("PASS: a wait ends with its terminal, and needs one to start");
 }
 
 fn view_of(pane: PaneId) -> Terminal {

@@ -118,7 +118,7 @@ pub fn command(words: impl IntoIterator<Item = String>) -> anyhow::Result<()> {
             let [terminal] = words.others()?;
             let is_done = |known: &Known| !known.is_working();
             let limit = Duration::from_secs(seconds.into());
-            let done = follow(pane(&terminal)?, limit, is_done)?;
+            let done = follow(find(&known()?, &terminal)?.pane, limit, is_done)?;
             done.ok_or_else(|| anyhow!("{terminal} still works after {seconds} seconds"))?;
             Ok(())
         }
