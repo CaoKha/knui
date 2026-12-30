@@ -8,8 +8,9 @@ set -euo pipefail
 free_mb=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 [ "$free_mb" -ge 11000 ] || { echo "Only $free_mb MB free: not starting." >&2; exit 1; }
 unit=knui-heavy-$$.scope
+# Bash has what it starts with & ignore Ctrl+C, also in the terminals that a test opens. env undoes that.
 systemd-run --user --scope --quiet --collect --unit="$unit" -p MemoryMax=8G -p MemorySwapMax=0 \
-  -p CPUWeight=idle nice -n 15 "$@" <&0 &
+  -p CPUWeight=idle nice -n 15 env --default-signal=INT,QUIT "$@" <&0 &
 job=$!
 trap 'systemctl --user kill --signal=KILL "$unit" 2>/dev/null || true; systemctl --user thaw "$unit" 2>/dev/null || true' EXIT
 frozen=0
