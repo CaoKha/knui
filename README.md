@@ -88,3 +88,7 @@ knui-server kill abc-7
 - `crates/knui-terminal`: a terminal without a window: what programs write in, the cells of the screen out.
 - `crates/knui-web`: the web engine, a process of its own that puts Chromium's windows inside the app's.
 - `crates/knui-wire`: what the two say to each other.
+
+## License
+
+[Apache-2.0](LICENSE). The icons have [their own licenses](crates/knui/icons/LICENSES.md). What you send in to be included is under Apache-2.0 too, without any other terms, unless you say otherwise.

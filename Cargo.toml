@@ -5,6 +5,7 @@ exclude = [".local"]
 
 [workspace.package]
 edition = "2024"
+license = "Apache-2.0"
 
 [workspace.dependencies]
 knui-core = { path = "crates/knui-core" }
