@@ -10,7 +10,7 @@ use knui_core::{
     Activity, Core, Direction, Layout, Page as SavedPage, PaneId, Space, Terminal, View, ViewId,
     Workspace, name, project,
 };
-use knui_wire::{Answer, PageId, Pick, QuestionId, Shortcut};
+use knui_wire::{Answer, PageId, Pick, Profile, QuestionId, Shortcut};
 use rune::{
     El, FileDialogError, FileDialogOptions, FileDialogResult, PointerPress, TextEdit, Tx, WakeKey,
     Waker,
@@ -416,7 +416,7 @@ impl State {
     pub(crate) fn open_link(&mut self, url: &str, tx: &mut Tx) {
         let views = self.shown_space().map(|space| space.panel().views());
         let open = views.into_iter().flatten().find_map(|view| match view {
-            View::Page(page) if page.url == url => Some(page.id),
+            View::Page(page) if page.url == url && !page.agents => Some(page.id),
             View::Page(_) | View::Changes | View::Pulls | View::Issues => None,
         });
         self.change(tx, |layout| match open {
@@ -835,7 +835,12 @@ impl State {
         let layout = workspace.layout();
         for saved in layout.pages() {
             if self.web.page(page(saved.id)).is_none() {
-                self.web.open(page(saved.id), saved.url.clone());
+                let profile = if saved.agents {
+                    Profile::Agents
+                } else {
+                    Profile::User
+                };
+                self.web.open(page(saved.id), saved.url.clone(), profile);
             }
         }
         self.web.retain(|page| layout.page(pane(page)).is_some());
@@ -1136,7 +1141,7 @@ fn find(layout: &Layout, ask: &Ask) -> Option<PaneId> {
             Some(space.shown_tab().focused())
         }
         Ask::Page(asked) => {
-            let is_it = |page: &&SavedPage| page.url == *asked;
+            let is_it = |page: &&SavedPage| page.url == *asked && !page.agents;
             layout.pages().find(is_it).map(|page| page.id)
         }
     }

@@ -52,6 +52,19 @@ impl Pane {
 pub struct Page {
     pub id: PaneId,
     pub url: String,
+    /// Whether it is for coding agents, without the logins of the user.
+    #[serde(default)]
+    pub agents: bool,
+}
+
+impl Page {
+    fn new(id: PaneId, url: String) -> Self {
+        Self {
+            id,
+            url,
+            agents: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,7 +281,7 @@ impl SavedSpace {
                     OldContent::Terminal { command } => Some(Pane::new(id, command)),
                     OldContent::Page { url } => {
                         left_focus = left_focus.or((id == focused).then_some(panel.views.len()));
-                        panel.views.push(View::Page(Page { id, url }));
+                        panel.views.push(View::Page(Page::new(id, url)));
                         panel.open = true;
                         None
                     }
@@ -665,19 +678,20 @@ impl Layout {
     pub fn open_page(&mut self, url: String) -> Option<PaneId> {
         let id = self.new_id();
         let panel = &mut self.spaces.get_mut(self.shown)?.panel;
-        panel.open(None, View::Page(Page { id, url }));
+        panel.open(None, View::Page(Page::new(id, url)));
         Some(id)
     }
 
-    /// Opens a page that the page `beside` asks for, and focuses it.
+    /// Opens a page that the page `beside` asks for, with the same logins, and focuses it.
     pub fn open_page_beside(&mut self, beside: PaneId, url: String) -> Option<PaneId> {
+        let agents = self.page(beside)?.agents;
         let place = self.find(beside)?;
         let Part::View(after) = place.part else {
             return None;
         };
         let id = self.new_id();
         let panel = &mut self.spaces[place.space].panel;
-        panel.open(Some(after), View::Page(Page { id, url }));
+        panel.open(Some(after), View::Page(Page { id, url, agents }));
         self.shown = place.space;
         Some(id)
     }
@@ -1005,6 +1019,28 @@ mod tests {
         assert!(!layout.spaces()[0].panel().is_open(), "nothing is left");
         assert!(layout.closing().is_empty(), "a page has no program to end");
         assert_eq!(reopened(&layout), layout);
+    }
+
+    #[test]
+    fn a_link_in_a_page_for_agents_opens_another_one() {
+        let mut layout = Layout::default();
+        layout.open_space("a".into(), "/".into(), shell());
+        let users = layout.open_page("a:".into()).unwrap();
+        let mut saved = serde_json::to_value(&layout).unwrap();
+        let page = saved.pointer_mut("/spaces/0/panel/views/0/Page").unwrap();
+        page["agents"] = true.into();
+        let mut for_agents: Layout = serde_json::from_value(saved).unwrap();
+        for (layout, agents) in [(&mut layout, false), (&mut for_agents, true)] {
+            let link = layout.open_page_beside(users, "b:".into()).unwrap();
+            let layout = reopened(layout);
+            assert_eq!(layout.page(link).unwrap().agents, agents);
+        }
+    }
+
+    #[test]
+    fn a_page_that_was_saved_before_there_were_agents_is_the_users() {
+        let page: Page = serde_json::from_value(json!({ "id": 1, "url": "a:" })).unwrap();
+        assert!(!page.agents);
     }
 
     #[test]

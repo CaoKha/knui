@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs one test of the built app on an invisible GNOME display.
-#   tests/run.sh scroll|scaled|pages|login|closing|ads|exit|reopen|sandbox|terminals|spaces|tabs|themes|usage|worktrees|removal|panel|changes|browse|look|windows|notices|scripts|agent|soak <seconds>|all [seconds]
+#   tests/run.sh scroll|scaled|pages|login|closing|ads|exit|reopen|sandbox|terminals|spaces|tabs|themes|usage|worktrees|removal|panel|changes|browse|look|windows|notices|scripts|agent|agents|soak <seconds>|all [seconds]
 # The kernel caps everything it starts at 5 GB with no swap, so it can't freeze the machine, and
 # stopping the scope ends exactly those processes.
 # GVFS_DISABLE_FUSE: gvfs would mount in the runtime folder, and killed with the scope it leaves a dead

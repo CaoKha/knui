@@ -12,7 +12,7 @@ mod scheme;
 mod x11;
 
 use std::collections::HashMap;
-use std::fs::{File, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -28,8 +28,8 @@ use cef::{
     Settings, args::Args, sys,
 };
 use knui_wire::{
-    Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, Pick, Progress, Question,
-    QuestionId,
+    Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, Pick, Profile, Progress,
+    Question, QuestionId,
 };
 use rustix::process::{Signal, getpid, kill_process};
 use x11rb::protocol::xproto::Window;
@@ -174,6 +174,8 @@ fn main() -> anyhow::Result<()> {
     let context = handlers::profile(Arc::clone(&requests)).context("Chromium has no profile")?;
     let mut engine = Engine {
         context,
+        agents: None,
+        agents_folder: format!("{profile}/agents"),
         display,
         inputs,
         downloads: Path::new(downloads).into(),
@@ -324,6 +326,9 @@ enum Way {
 /// Everything that changes while the app is there.
 struct Engine {
     context: RequestContext,
+    /// The profile of the pages for agents, once there is one.
+    agents: Option<RequestContext>,
+    agents_folder: String,
     display: Display,
     inputs: SyncSender<Input>,
     downloads: Arc<Path>,
@@ -356,7 +361,12 @@ impl Engine {
     /// An error means that the engine can't go on.
     fn obey(&mut self, command: Command) -> anyhow::Result<()> {
         match command {
-            Command::Open { page, parent, url } => {
+            Command::Open {
+                page,
+                parent,
+                url,
+                profile,
+            } => {
                 let place = Place::Page(page);
                 let outlet = Outlet {
                     place,
@@ -365,8 +375,26 @@ impl Engine {
                     requests: Arc::clone(&self.requests),
                     keyboard: Arc::clone(&self.keyboard),
                 };
+                let context = match profile {
+                    Profile::User => &mut self.context,
+                    Profile::Agents => {
+                        let context = match self.agents.take() {
+                            Some(context) => context,
+                            None => {
+                                // Chromium says nothing if it can't use the folder, and forgets all at the end. It
+                                // can't if there are links on the way to one that it has yet to make.
+                                fs::create_dir_all(&self.agents_folder)
+                                    .context("could not make the profile for agents")?;
+                                let requests = Arc::clone(&self.requests);
+                                handlers::agents_profile(&self.agents_folder, requests)
+                                    .context("Chromium has no profile for agents")?
+                            }
+                        };
+                        self.agents.insert(context)
+                    }
+                };
                 ensure!(
-                    handlers::open(parent, &url, outlet, &mut self.context),
+                    handlers::open(parent, &url, outlet, context),
                     "Chromium opens no more pages"
                 );
                 self.browsers.insert(place, None);

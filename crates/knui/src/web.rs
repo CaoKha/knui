@@ -9,8 +9,8 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use knui_wire::{
-    Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, ParentWindow, Pick, Progress,
-    Question, QuestionId, Scheme, Shortcut,
+    Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, ParentWindow, Pick, Profile,
+    Progress, Question, QuestionId, Scheme, Shortcut,
 };
 use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, TextEdit, Waker};
@@ -53,6 +53,7 @@ pub(crate) struct Page {
     pub(crate) view: NativeView,
     pub(crate) title: String,
     pub(crate) url: String,
+    profile: Profile,
     /// Where to go once it is open.
     load: Option<String>,
     pub(crate) nav: Nav,
@@ -266,7 +267,14 @@ impl Page {
                     self.url = url;
                 }
                 let url = self.url.clone(); // Kept, to open the page again after a crash.
-                (Command::Open { page, parent, url }, Told::Opening)
+                let profile = self.profile;
+                let open = Command::Open {
+                    page,
+                    parent,
+                    url,
+                    profile,
+                };
+                (open, Told::Opening)
             }
             (Told::Open { .. }, Want::Closed) => (Command::Close(page), Told::Closing),
             (
@@ -378,7 +386,7 @@ impl Web {
     }
 
     /// Opens a page once it has been shown.
-    pub(crate) fn open(&mut self, page: PageId, url: String) {
+    pub(crate) fn open(&mut self, page: PageId, url: String, profile: Profile) {
         let view = NativeView::new();
         let title = String::new();
         self.pages.insert(
@@ -387,6 +395,7 @@ impl Web {
                 view,
                 title,
                 url,
+                profile,
                 load: None,
                 nav: Nav::default(),
                 chosen: None,
@@ -786,7 +795,7 @@ mod tests {
             keyboard: None,
         };
         for page in [PAGE, OTHER] {
-            web.open(page, String::new());
+            web.open(page, String::new(), Profile::User);
         }
         web.show_only(Some(PAGE));
         for id in [1, 2] {
