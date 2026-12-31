@@ -93,6 +93,18 @@ impl Pages {
         self.ask(Ask::Open { url }, &context).await
     }
 
+    /// Closes a page that you opened, with all that is in it. Do so once you no longer need it, as there is only
+    /// place for a few.
+    #[tool]
+    async fn close(
+        &self,
+        Parameters(OfPage { page }): Parameters<OfPage>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let page = PageId(page);
+        self.ask(Ask::Close { page }, &context).await
+    }
+
     /// Reads the text of a page as an outline, with its links, buttons and fields. What can be used has its number
     /// before it, in brackets. The numbers count until the page shows another document.
     #[tool(annotations(read_only_hint = true))]

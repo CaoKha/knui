@@ -2,7 +2,7 @@
 //! sites they may use, and only until the agent or the app ends. This keeps an agent within what the user
 //! allowed, but is no guard against a program that means harm: it could press "Allow" itself.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, DirBuilder};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
@@ -43,8 +43,8 @@ pub(crate) struct Agents {
     lends: Option<Question>,
     /// Whether they were told.
     knows: bool,
-    /// When a page last came to another site, or was taken back. A press just after that was for what was there
-    /// before.
+    /// When a page last came to another site, was taken back, or came in the place of one that Knui closed. A press
+    /// just after that was for what was there before.
     changed: HashMap<PaneId, Instant>,
 }
 
@@ -66,6 +66,8 @@ struct Session {
     /// What the user said.
     sites: HashMap<Site, Verdict>,
     question: Option<Question>,
+    /// The pages that it opened, which it may close.
+    opened: HashSet<PaneId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +126,9 @@ enum Refusal {
     NoPage,
     #[error("Knui shows no space, so there is no place for a page. The user has to open one.")]
     NoSpace,
-    #[error("There are {MOST_PAGES} pages of agents already. The user has to close some.")]
+    #[error(
+        "There are {MOST_PAGES} pages of agents already. Close one that you opened and no longer need, or else the user has to close some."
+    )]
     TooMany,
     #[error(
         "The page isn't open yet. If you just opened it, try again in a second. Else the user has to show its tab once."
@@ -150,6 +154,10 @@ enum Refusal {
     Gone,
     #[error("The element can't take that: it is disabled, is no field, or has no such choice.")]
     Unfit,
+    #[error("You opened no such page, or it is closed already. You can't close others.")]
+    NotOpened,
+    #[error("The user has the keyboard in the page, so it stays open. Leave it to them.")]
+    InUse,
     #[error("The page was closed.")]
     Closed,
     #[error(
@@ -206,6 +214,7 @@ impl Session {
             agent: name(agent),
             sites: HashMap::new(),
             question: None,
+            opened: HashSet::new(),
         }
     }
 
@@ -224,6 +233,18 @@ impl Session {
         let question = self.question.take_if(|question| question.is_read())?;
         self.sites.insert(question.site.clone(), verdict);
         Some(question)
+    }
+
+    /// Gives up a page that it opened.
+    fn close(&mut self, page: PaneId, in_use: bool) -> Result<(), Refusal> {
+        if !self.opened.contains(&page) {
+            return Err(Refusal::NotOpened);
+        }
+        if in_use {
+            return Err(Refusal::InUse);
+        }
+        self.opened.remove(&page);
+        Ok(())
     }
 }
 
@@ -312,6 +333,7 @@ impl Agents {
             if let Some(gone) = session.question.take_if(|question| !exists(question.page)) {
                 session.sites.insert(gone.site, Verdict::Refused);
             }
+            session.opened.retain(|page| exists(*page));
         }
         for (_, mut doing) in self.acts.extract_if(|page, _| !exists(*page)) {
             doing.refuse(Refusal::Closed);
@@ -362,6 +384,9 @@ impl State {
                     match ask {
                         Ask::List => caller.tell(Ok(self.list_for(session))),
                         Ask::Open { url } => caller.tell(self.open_for(session, &url, tx)),
+                        Ask::Close { page } => {
+                            caller.tell(self.close_for(session, shell::pane(page), tx));
+                        }
                         Ask::Act { page, act } => {
                             self.act_for(session, shell::pane(page), act, caller);
                         }
@@ -430,6 +455,9 @@ impl State {
         let page = opened.ok_or(Refusal::NoSpace)?;
         // It may not be the shown one, but the user should see that it asks something.
         tx.scroll_into_view(panel::tab_key(ViewId::Page(page)));
+        let session = self.agents.sessions.get_mut(&id);
+        let session = session.expect("it asks this");
+        session.opened.insert(page);
         if is_allowed {
             return Ok(format!("Page {} opens {site}.", page.0));
         }
@@ -437,15 +465,43 @@ impl State {
             "Page {} is there, but opens {site} only once the user allows it. Tell them that Knui asks this under the bar of the page, and wait for them.",
             page.0
         );
-        if let Some(session) = self.agents.sessions.get_mut(&id) {
-            session.question = Some(Question {
-                page,
-                site,
-                url: then,
-                seen: None,
-            });
-        }
+        session.question = Some(Question {
+            page,
+            site,
+            url: then,
+            seen: None,
+        });
         Ok(said)
+    }
+
+    fn close_for(&mut self, id: SessionId, page: PaneId, tx: &mut Tx) -> Result<String, Refusal> {
+        // None if the user closed it just now.
+        let space = self.layout().and_then(|layout| layout.space_of(page));
+        let in_use = space.ok_or(Refusal::NotOpened)?.focused() == page;
+        let session = self.agents.sessions.get_mut(&id);
+        session.ok_or(Refusal::NotOpened)?.close(page, in_use)?;
+        // Else what agents ask about it would count as refused.
+        for session in self.agents.sessions.values_mut() {
+            session.question.take_if(|question| question.page == page);
+        }
+        self.question_went(tx);
+        self.take_away(page, tx);
+        Ok(format!("Page {} is closed.", page.0))
+    }
+
+    /// Closes a page that the user didn't close. A press just after that was for it, not for the page that shows
+    /// in its place.
+    fn take_away(&mut self, page: PaneId, tx: &mut Tx) {
+        let before = self.shown_page();
+        self.change(tx, |layout| layout.close(page));
+        if let Some(shown) = self.shown_page().filter(|_| before == Some(page)) {
+            self.agents.changed.insert(shown, Instant::now());
+        }
+    }
+
+    fn shown_page(&self) -> Option<PaneId> {
+        let page = self.layout()?.shown_space()?.panel().shown_page()?;
+        Some(page.id)
     }
 
     /// Has the engine do something with a page, which [`State::did`] then answers.
@@ -645,7 +701,7 @@ impl State {
     fn close_unopened(&mut self, question: &Question, tx: &mut Tx) {
         let page = self.web.page(shell::page(question.page));
         if question.url.is_some() && page.is_some_and(|page| page.url == NEW_PAGE) {
-            self.change(tx, |layout| layout.close(question.page));
+            self.take_away(question.page, tx);
         }
     }
 }
@@ -758,6 +814,16 @@ mod tests {
         assert!(session.answer(Verdict::Refused).is_some());
         assert_eq!(session.may_use(&first), Err(Refusal::NotNow));
         assert_eq!(session.may_use(&second), Ok(false));
+    }
+
+    #[test]
+    fn an_agent_closes_only_what_it_opened_and_the_user_does_not_use() {
+        let mut session = Session::new("Claude");
+        session.opened.insert(PaneId(1));
+        assert_eq!(session.close(PaneId(2), false), Err(Refusal::NotOpened));
+        assert_eq!(session.close(PaneId(1), true), Err(Refusal::InUse));
+        assert_eq!(session.close(PaneId(1), false), Ok(()));
+        assert_eq!(session.close(PaneId(1), false), Err(Refusal::NotOpened));
     }
 
     #[test]
