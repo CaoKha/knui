@@ -2929,11 +2929,14 @@ def main():
     else:
         # On a scaled desktop, X11 programs draw at twice the size.
         scale = "scale 2" if SCALED else "scale 1"
-        check(f"pages are as big as the app: {scale}", scale in site.log.read_text().splitlines())
+        heard = lambda word: [line for line in site.log.read_text().splitlines() if line.startswith(word)]
+        check(f"pages are as big as the app: {scale}", soon(lambda: heard("scale"), [scale]) == [scale])
         # GNOME only makes the virtual mouse and keyboard when they are first used, which loses a first press.
         pointer.move(1900, 990)
         pointer.key(ESCAPE)
         time.sleep(1)
+        size = f"size {PANEL - 2 * GAP} {window()[3] - TOP - BAR - GAP}"
+        check(f"and have their size from the start: {heard('size')}", heard("size") == [size])
         menus_in_place(pointer)
         maximise()
         menus_in_place(pointer)

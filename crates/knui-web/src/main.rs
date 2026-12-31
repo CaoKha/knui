@@ -165,7 +165,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     let lock = lock(profile)?;
-    start_cef(&args, profile)?;
+    let scale = start_cef(&args, profile)?;
     let (display, wheel) = Display::connect()?;
     let wheel_inputs = inputs.clone();
     thread::spawn(move || {
@@ -178,6 +178,7 @@ fn main() -> anyhow::Result<()> {
         context,
         agents: None,
         agents_folder: format!("{profile}/agents"),
+        scale,
         display,
         inputs,
         downloads: Path::new(downloads).into(),
@@ -229,8 +230,8 @@ fn lock(profile: &str) -> anyhow::Result<File> {
     }
 }
 
-/// Returns once pages can be opened.
-fn start_cef(args: &Args, profile: &str) -> anyhow::Result<()> {
+/// Returns how many pixels a dot of a page has, once pages can be opened.
+fn start_cef(args: &Args, profile: &str) -> anyhow::Result<f64> {
     let settings = Settings {
         multi_threaded_message_loop: 1,
         command_line_args_disabled: 1,
@@ -257,7 +258,8 @@ fn start_cef(args: &Args, profile: &str) -> anyhow::Result<()> {
         "Chromium did not start: exit code {}",
         cef::get_exit_code()
     );
-    is_ready.recv().context("Chromium stopped while starting")
+    is_ready.recv().context("Chromium stopped while starting")?;
+    Ok(scale)
 }
 
 /// Reads until the app is gone or makes no sense, or the main thread hangs. Then it ends the engine.
@@ -362,6 +364,8 @@ struct Engine {
     /// The profile of the pages for agents, once there is one.
     agents: Option<RequestContext>,
     agents_folder: String,
+    /// How many pixels a dot of a page has.
+    scale: f64,
     display: Display,
     inputs: SyncSender<Input>,
     downloads: Arc<Path>,
@@ -431,8 +435,15 @@ impl Engine {
                         self.agents.insert(context)
                     }
                 };
+                // The app also resizes the page, but that can come after Chromium scrolled to a field in it.
+                let (width, height) = self.display.size(parent.0).unwrap_or_else(|error| {
+                    eprintln!("knui-web: a page opens with the wrong size: {error}");
+                    (1, 1)
+                });
+                let points = |pixels: u16| (f64::from(pixels) / self.scale).ceil() as i32;
+                let size = (points(width), points(height));
                 ensure!(
-                    handlers::open(parent, &url, outlet, context),
+                    handlers::open(parent, size, &url, outlet, context),
                     "Chromium opens no more pages"
                 );
                 self.browsers.insert(place, None);
