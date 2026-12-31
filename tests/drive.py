@@ -2876,6 +2876,8 @@ def main():
         return use(pointer, site.log)
     if SCENARIO == "lend":
         return lend(pointer, site.log)
+    if SCENARIO == "pictures":
+        return pictures(pointer, site.log)
     if SCENARIO == "windows":
         return windows(pointer)
     if SCENARIO == "ads":
@@ -3355,6 +3357,16 @@ class Agent:
         said = self.call("tools/call", name=tool, arguments=arguments)
         return not said.get("isError"), said["content"][0]["text"]
 
+    def picture(self, page):
+        """What a page shows to it."""
+        said = self.call("tools/call", name="screenshot", arguments={"page": page})
+        check(f"an agent takes a picture of page {page}: {said['content'][0]['text'][:60]}", not said.get("isError"))
+        picture = said["content"][1]
+        check("which is a JPEG", picture["type"] == "image" and picture["mimeType"] == "image/jpeg")
+        path = OUT / f"picture-{self.asked}.jpg"
+        path.write_bytes(base64.b64decode(picture["data"]))
+        return GdkPixbuf.Pixbuf.new_from_file(str(path))
+
     def open(self, url):
         """The number of the page that it opens."""
         ok, said = self.use("open", url=url)
@@ -3398,7 +3410,7 @@ def mcp(pointer, site):
     portal = Portal()
     agent = Agent("Tester")
     tools = [tool["name"] for tool in agent.call("tools/list")["tools"]]
-    check(f"an agent finds the tools: {tools}", sorted(tools) == ["click", "list", "open", "read", "type"])
+    check(f"an agent finds the tools: {tools}", sorted(tools) == ["click", "list", "open", "read", "screenshot", "type"])
     ok, why = agent.use("list")
     check(f"with the window closed it hears so: {why}", not ok and "window is closed" in why)
 
@@ -3657,6 +3669,96 @@ def use(pointer, site):
     agent.refused(other, "another site")
     ok, why = agent.use("click", page=other, element=once)
     check(f"nothing is clicked on another site: {why}", not ok and "hasn't answered" in why)
+    kill(app)
+
+
+def pictures(pointer, site):
+    """An agent sees its pages, also those out of sight."""
+    said = lambda line: site.read_text().splitlines().count(line)
+    colours = {"red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255), "yellow": (255, 255, 0)}
+
+    def middle(what, taken, colour):
+        at = taken.get_rowstride() * (taken.get_height() // 2) + taken.get_n_channels() * (taken.get_width() // 2)
+        seen = tuple(taken.get_pixels()[at:at + 3])
+        check(f"{what}: {taken.get_width()}x{taken.get_height()} {seen}", all(abs(a - b) < 12 for a, b in zip(seen, colours[colour])))
+        return taken.get_width(), taken.get_height()
+
+    def told():
+        """Whether the first page was told that it is in sight, each time."""
+        settled(0.5)
+        words = agent.read(first, "Told:").replace('"', " ").split()
+        return [word for word in words if word in ("visible", "hidden")]
+
+    shows = lambda what, page, colour: middle(what, agent.picture(page), colour)
+    app = terminal(pointer, new_folder("mine"))
+    agent = Agent("Tester")
+    first = agent.open(f"{SITE}/colour/red")
+    ok, why = agent.use("screenshot", page=first)
+    check(f"there is no picture before the user allows it: {why}", not ok)
+    pointer.move(right_side() - 110, page_corner()[1])
+    time.sleep(1)
+    click_at(pointer, right_side() - 110, page_corner()[1] + 18)
+    agent.read(first, "Next")
+    in_sight = shows("a page in sight shows", first, "red")
+    second = agent.open(f"{SITE}/colour/green")
+    agent.read(second, "Next")
+    settled(1)
+    check("a page behind another has the same size", shows("and shows", first, "red") == in_sight)
+    shows("the one before it shows too", second, "green")
+    screenshot("before")
+    check("a page behind goes elsewhere", agent.click(first, 'link "Next"')[0])
+    shows("its picture right after that is new", first, "blue")
+    check(f"after which it is out of sight again: {told()}", told()[-2:] == ["visible", "hidden"])
+    check("a click after it is done", agent.click(first, 'button "Paint"')[0])
+    shows("and shows", first, "yellow")
+    left, top = page_corner()
+    middle("while the user still sees the other", picture(left, top, 400, 400), "green")
+
+    def meanwhile(tab):
+        """What the first page is told in the end if the user goes to a tab while it loads for a picture."""
+        agent.click(first, 'button "Load"')
+        taken = []
+        asks = threading.Thread(target=lambda: taken.append(agent.use("screenshot", page=first)[0]))
+        asks.start()
+        time.sleep(0.4)
+        click_at(pointer, left + 35 + 110 * tab, top - BAR - TOP // 2)
+        check("the picture still waits", not taken)
+        asks.join()
+        check("and is taken", taken == [True])
+        settled(1)
+        return told()[-1]
+
+    check("a page that the user shows during its picture stays in sight", meanwhile(0) == "visible")
+    middle("on the screen too", picture(left, top, 400, 400), "yellow")
+    check("and one that they leave is out of sight after it", meanwhile(1) == "hidden")
+    middle("behind the other", picture(left, top, 400, 400), "green")
+    pointer.key(CTRL, SHIFT, ord("g"))
+    settled(1)
+    check("the panel can be hidden", picture(left + 200, top + 200, 9, 9).get_pixels()[1] < 90)
+    shows("a page of a hidden panel shows", second, "green")
+    agent.click(second, 'link "Next"')
+    shows("also right after it went elsewhere", second, "blue")
+    pointer.key(CTRL, SHIFT, ord("g"))
+    settled(1)
+    agent.click(first, 'button "Leave"')
+    wait_for("other site", lambda: said("loaded elsewhere"), 5)
+    settled(0.5)
+    ok, why = agent.use("screenshot", page=first)
+    check(f"there is none of another site: {why}", not ok and "another site" in why)
+    noise = agent.open(f"{SITE}/noise")
+    agent.read(noise)
+    maximise()
+    widen(pointer)
+    settled(1)
+    taken = agent.picture(noise)
+    size = max(path.stat().st_size for path in OUT.glob("picture-*.jpg"))
+    check(f"a big page fits in a picture: {taken.get_width()}x{taken.get_height()}, {size / 1e6:.1f} MB", size < 5e6)
+    hung = agent.open(f"{SITE}/hang")
+    wait_for("page that hangs", lambda: "open yet" not in agent.use("screenshot", page=hung)[1], 15)
+    time.sleep(1)
+    started = time.monotonic()
+    ok, why = agent.use("screenshot", page=hung)
+    check(f"nor of a page that hangs: {why}", not ok and time.monotonic() - started < 15)
     kill(app)
 
 

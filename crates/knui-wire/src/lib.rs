@@ -10,7 +10,7 @@ use std::io::{self, BufReader, Read, Write};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub use agent::{Act, Ask, Element, Failure, NoElement, Outcome, Reply, Request, Site};
+pub use agent::{Act, Ask, Element, Failure, NoElement, Outcome, Picture, Reply, Request, Site};
 pub use question::{Answer, FileKind, MenuLine, Pick, Question, QuestionId, Use};
 pub use shortcut::{Key, Keys, Shortcut};
 

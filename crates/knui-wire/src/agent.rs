@@ -34,6 +34,7 @@ pub enum Ask {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reply {
     Done(String),
+    Picture { said: String, picture: Picture },
     Refused(String),
 }
 
@@ -42,6 +43,8 @@ pub enum Reply {
 pub enum Act {
     /// Its text and what can be used in it, as an outline.
     Read,
+    /// A picture of the part that shows, or would if the page were in sight.
+    Look,
     Click(Element),
     /// Puts text into a field in place of what is there, or picks what a list calls so.
     Type {
@@ -57,8 +60,13 @@ pub enum Act {
 pub enum Outcome {
     /// From the page.
     Text(String),
+    Picture(Picture),
     Done,
 }
+
+/// A JPEG in Base64.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture(pub String);
 
 /// Something that can be used in a page, as long as the page shows the same document. An agent sees it as
 /// text such as `3f09ab-17`.

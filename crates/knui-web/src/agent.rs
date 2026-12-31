@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cef::{BrowserHost, ImplBrowser, ImplBrowserHost};
-use knui_wire::{Act, Element, Failure, Outcome, Site};
+use knui_wire::{Act, Element, Failure, Outcome, Picture, Site};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -28,6 +28,8 @@ const ANSWER_CHECK: Duration = Duration::from_millis(50);
 const REACTION: Duration = Duration::from_millis(100);
 /// How many letters of Chromium's 32 for a document an agent sees.
 const DOCUMENT: usize = 6;
+/// How good a picture is, of 100: small text stays readable.
+const QUALITY: u8 = 80;
 /// What uses an element.
 const USE: &str = include_str!("agent.js");
 /// The role of a whole document, whose name is its title.
@@ -56,6 +58,7 @@ pub(crate) fn act(
     };
     match act {
         Act::Read => return calls.read(site).map(Outcome::Text),
+        Act::Look => return calls.look(site).map(Outcome::Picture),
         Act::Click(element) => calls.use_element(site, &element, None, false)?,
         Act::Type { into, text, enter } => calls.use_element(site, &into, Some(&text), enter)?,
     }
@@ -122,18 +125,38 @@ impl Calls<'_> {
         Ok(documents)
     }
 
-    fn read(&self, site: &Site) -> Result<String, Failure> {
+    /// Takes what `get` makes of the documents of the page, unless the page went elsewhere meanwhile: then
+    /// some of it can be from another site.
+    fn while_there<T>(
+        &self,
+        site: &Site,
+        get: impl FnOnce(&[Document]) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         let documents = self.documents(site)?;
+        let got = get(&documents)?;
+        let now = self.documents(site)?;
+        let is_there = documents.iter().all(|document| now.contains(document));
+        is_there.then_some(got).ok_or(Failure::Elsewhere)
+    }
+
+    fn look(&self, site: &Site) -> Result<Picture, Failure> {
+        self.while_there(site, |_| {
+            let format = json!({ "format": "jpeg", "quality": QUALITY });
+            let Shot { data } = self.ask("Page.captureScreenshot", format)?;
+            Ok(Picture(data))
+        })
+    }
+
+    fn read(&self, site: &Site) -> Result<String, Failure> {
+        self.while_there(site, |documents| self.outline(documents))
+    }
+
+    fn outline(&self, documents: &[Document]) -> Result<String, Failure> {
         let mut outline = Outline::default();
-        for document in &documents {
+        for document in documents {
             let frame = json!({ "frameId": document.id });
             let tree: Tree = self.ask("Accessibility.getFullAXTree", frame)?;
             outline.add(document.short(), &tree.nodes);
-        }
-        // Else some of it can be from another site.
-        let now = self.documents(site)?;
-        if !documents.iter().all(|document| now.contains(document)) {
-            return Err(Failure::Elsewhere);
         }
         Ok(outline.text)
     }
@@ -184,6 +207,11 @@ impl Calls<'_> {
             }
         }
     }
+}
+
+#[derive(Deserialize)]
+struct Shot {
+    data: String,
 }
 
 #[derive(Deserialize)]

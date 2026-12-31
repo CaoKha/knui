@@ -40,6 +40,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/ads-worker.js":
             worker = f'onmessage = () => fetch("http://ads.localhost:{sys.argv[1]}/log/ad: worker", {{ mode: "no-cors" }}).then(() => fetch("/log/worker loaded"), () => fetch("/log/worker failed"));'
             return self.reply(worker, headers=[("Content-Type", "text/javascript")])
+        if self.path == "/noise":
+            # Nothing is harder to compress.
+            return self.reply("""<title>Noise</title><style>* { margin: 0; overflow: hidden }</style><canvas width=3840 height=2160></canvas><script>
+const canvas = document.querySelector("canvas"), context = canvas.getContext("2d"), image = context.createImageData(3840, 2160);
+for (let at = 0; at < image.data.length; at += 65536) crypto.getRandomValues(image.data.subarray(at, at + 65536));
+for (let at = 3; at < image.data.length; at += 4) image.data[at] = 255;
+context.putImageData(image, 0, 0);</script>""")
+        if self.path.startswith("/colour/"):
+            # The time to paint matters: a picture taken too soon shows the page before.
+            colour = self.path.removeprefix("/colour/")
+            return self.reply(f"""<title>{colour}</title><style>html {{ background: {colour} }}</style><a href="/colour/blue">Next</a>
+<button onclick="document.documentElement.style.background = 'yellow'">Paint</button><button onclick="location = '/elsewhere'">Leave</button>
+<button onclick="document.body.append(Object.assign(document.createElement('iframe'), {{ src: '/look/slow', width: 1, height: 1 }}))">Load</button>
+<p>Told:</p><script>document.addEventListener("visibilitychange", () => document.querySelector("p").append(" " + document.visibilityState))</script>""")
         if self.path == "/hang":
             return self.reply("<title>Hang</title><script>setTimeout(() => { for (;;); }, 300)</script>")
         if self.path == "/elsewhere":
