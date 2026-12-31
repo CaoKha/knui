@@ -1956,7 +1956,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "knui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "knui-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "knui-mcp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "knui-core",
@@ -2005,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "knui-terminal"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "knui-web"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "adblock",
  "anyhow",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "knui-wire"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
