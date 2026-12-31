@@ -88,19 +88,22 @@ impl Outlet {
             // A window of its own: the system gives it the keyboard, and the app's keys don't count.
             Place::Popup { .. } => (PopupDisplay::new(self.clone()), None, None),
         };
-        PageClient::new(Handlers {
-            life: PageLife::new(self.clone()),
-            display,
-            focus,
-            keyboard,
-            requests: PageRequests::new(self.clone()),
-            loads: PageLoads::new(self.clone()),
-            downloads: PageDownloads::new(self.clone()),
-            permissions: PagePermissions::new(self.clone()),
-            dialogs: PageDialogs::new(self.clone()),
-            files: PageFiles::new(self.clone()),
-            menus: PageMenus::new(self),
-        })
+        PageClient::new(
+            Handlers {
+                life: PageLife::new(self.clone()),
+                display,
+                focus,
+                keyboard,
+                requests: PageRequests::new(self.clone()),
+                loads: PageLoads::new(self.clone()),
+                downloads: PageDownloads::new(self.clone()),
+                permissions: PagePermissions::new(self.clone()),
+                dialogs: PageDialogs::new(self.clone()),
+                files: PageFiles::new(self.clone()),
+                menus: PageMenus::new(self.clone()),
+            },
+            self,
+        )
     }
 }
 
@@ -110,6 +113,15 @@ pub(crate) fn profile(requests: Arc<Requests>) -> Option<RequestContext> {
         request_context_get_global_context().as_mut(),
         Some(&mut ProfileRequests::new(requests)),
     )
+}
+
+/// Asks a page whether it responds, which [`Input::Responds`] then reports. The developer tools can't tell, as they
+/// hold back what they are asked while the next address is awaited.
+pub(crate) fn ask(page: &Frame) {
+    page.send_process_message(
+        ProcessId::RENDERER,
+        process_message_create(Some(&"responds".into())).as_mut(),
+    );
 }
 
 /// Starts opening a page, which [`Input::Created`] then reports.
@@ -242,9 +254,21 @@ struct Handlers {
 }
 
 wrap_client! {
-    struct PageClient { handlers: Handlers }
+    struct PageClient { handlers: Handlers, outlet: Outlet }
 
     impl Client {
+        /// The echo to [`ask`].
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _source: ProcessId,
+            _message: Option<&mut ProcessMessage>,
+        ) -> c_int {
+            self.outlet.send(Input::Responds(self.outlet.place));
+            1
+        }
+
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(self.handlers.life.clone())
         }
@@ -639,6 +663,19 @@ wrap_render_process_handler! {
     struct PageStart { hiding: Arc<Hiding> }
 
     impl RenderProcessHandler {
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            source: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> c_int {
+            if let Some(frame) = frame {
+                frame.send_process_message(source, message.and_then(|message| message.copy()).as_mut());
+            }
+            1
+        }
+
         fn on_context_created(
             &self,
             _browser: Option<&mut Browser>,

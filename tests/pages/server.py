@@ -64,6 +64,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/page/"):
             return self.reply((ROOT / "page.html").read_text().replace("NAME", self.path.removeprefix("/page/")))
         if self.path.startswith("/look/"):
+            if self.path in ("/look/slow", "/look/nothing"):
+                time.sleep(2)
+            if self.path == "/look/nothing":
+                print("nothing", flush=True)
+                return self.reply("", 204)
             return self.reply((ROOT / "look.html").read_text().replace("NAME", self.path.removeprefix("/look/")))
         if self.path.startswith("/log/"):
             print(urllib.parse.unquote(self.path.removeprefix("/log/")), flush=True)
