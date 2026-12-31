@@ -652,7 +652,8 @@ mod tests {
     fn a_program_in_the_folder_is_in_the_way() {
         let (_place, root) = place("program");
         let mut fork = Command::new("setsid");
-        fork.args(["--fork", "tail", "-f", "kept"]).current_dir(&root);
+        fork.args(["--fork", "tail", "-f", "kept"])
+            .current_dir(&root);
         let mut fork = fork.stdout(Stdio::piped()).spawn().unwrap();
         // It is in the folder as "setsid" already before it is "tail", which writes what is in the file.
         let mut wrote = [0];
