@@ -3435,7 +3435,9 @@ def mcp(pointer, site):
     check("the keyboard is still in the shell", here == str(mine))
     screenshot("question")
     check("nothing loads before the user allows it", said("home: logged out") == 0 and [page["url"] for page in views()] == ["about:blank"])
+    # GNOME makes the virtual mouse at the first move, and loses a click that follows too soon.
     pointer.move(right_side() - 110, page_corner()[1] + 17)
+    time.sleep(1)
     allow()
     text = agent.read(first, "Log in")
     print(text)
