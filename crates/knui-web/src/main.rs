@@ -308,6 +308,8 @@ struct Browser {
     scale: f32,
     /// None for a popup.
     tools: Option<Arc<DevTools>>,
+    /// Whether the app has it out of sight.
+    hidden: bool,
     leaves: Option<Leave>,
     /// Nothing can respond until there is a new document.
     crashed: bool,
@@ -330,11 +332,28 @@ enum Way {
 /// What is done for an agent, until the app hears what came of it.
 struct Acting {
     page: PageId,
-    /// Whether it does more than read.
-    uses: bool,
+    kind: Kind,
     /// Set once nobody wants it any more.
     stopped: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Reads,
+    Looks,
+    /// Clicks or types.
+    Uses,
+}
+
+impl Kind {
+    fn of(act: &Act) -> Self {
+        match act {
+            Act::Read => Self::Reads,
+            Act::Look => Self::Looks,
+            Act::Click(_) | Act::Type { .. } => Self::Uses,
+        }
+    }
 }
 
 /// Everything that changes while the app is there.
@@ -485,7 +504,7 @@ impl Engine {
                 }) => {
                     let (host, tools) = (host.clone(), Arc::clone(tools));
                     let inputs = self.inputs.clone();
-                    let uses = act != Act::Read;
+                    let kind = Kind::of(&act);
                     let stopped = Arc::new(AtomicBool::new(false));
                     let is_stopped = Arc::clone(&stopped);
                     let thread = thread::spawn(move || {
@@ -495,10 +514,11 @@ impl Engine {
                     });
                     self.acts.push(Acting {
                         page,
-                        uses,
+                        kind,
                         stopped,
                         thread,
                     });
+                    self.show_or_hide(page);
                 }
                 _ => self.tell(&Event::Did {
                     page,
@@ -509,9 +529,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether an agent clicks or types there.
-    fn is_used(&self, page: PageId) -> bool {
-        self.acts.iter().any(|act| act.page == page && act.uses)
+    fn is_acting(&self, page: PageId, kind: Kind) -> bool {
+        self.acts
+            .iter()
+            .any(|act| act.page == page && act.kind == kind)
     }
 
     fn stop_acts(&self, page: PageId) {
@@ -622,6 +643,7 @@ impl Engine {
                     scale,
                     tools,
                     leaves: None,
+                    hidden: false,
                     crashed: false,
                 };
                 match place {
@@ -808,12 +830,13 @@ impl Engine {
                     progress,
                 })?;
             }
-            Input::Event(Event::NewPage { beside, .. }) if self.is_used(beside) => {
+            Input::Event(Event::NewPage { beside, .. }) if self.is_acting(beside, Kind::Uses) => {
                 // By an agent, though the user may have pressed something there just before.
             }
             Input::Event(event) => {
                 if let Event::Did { page, .. } = event {
                     self.acts.retain(|act| act.page != page);
+                    self.show_or_hide(page);
                 }
                 self.tell(&event)?;
             }
@@ -883,9 +906,21 @@ impl Engine {
         Ok(())
     }
 
-    fn set_hidden(&self, page: PageId, hidden: bool) {
-        if let Some(page) = self.page(page)
-            && let Err(error) = self.display.set_hidden(page.window, hidden)
+    fn set_hidden(&mut self, page: PageId, hidden: bool) {
+        if let Some(Some(browser)) = self.browsers.get_mut(&Place::Page(page)) {
+            browser.hidden = hidden;
+        }
+        self.show_or_hide(page);
+    }
+
+    /// Tells Chromium whether a page is in sight. A hidden one isn't painted, so for its picture it counts
+    /// as shown, though it stays behind what covers it.
+    fn show_or_hide(&self, page: PageId) {
+        let is_looked_at = self.is_acting(page, Kind::Looks);
+        if let Some(browser) = self.page(page)
+            && let Err(error) = self
+                .display
+                .set_hidden(browser.window, browser.hidden && !is_looked_at)
         {
             eprintln!("knui-web: could not show or hide a page: {error}");
         }

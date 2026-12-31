@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use knui_wire::{Act, Ask, NoElement, PageId, Reply, Request};
+use knui_wire::{Act, Ask, NoElement, PageId, Picture, Reply, Request};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::schemars::{self, JsonSchema};
@@ -104,6 +104,17 @@ impl Pages {
         self.act(page, Ok(Act::Read), &context).await
     }
 
+    /// Takes a picture of what a page shows, also when its tab is behind another one: the page then believes for a
+    /// moment that the user sees it. "read" says more about what can be used, and costs less.
+    #[tool(annotations(read_only_hint = true))]
+    async fn screenshot(
+        &self,
+        Parameters(OfPage { page }): Parameters<OfPage>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.act(page, Ok(Act::Look), &context).await
+    }
+
     /// Clicks something in a page. It opens no windows or tabs and saves no files: open the address of a link instead.
     #[tool]
     async fn click(
@@ -168,6 +179,13 @@ impl Pages {
         });
         match reply.await {
             Ok(Ok(Reply::Done(said))) => CallToolResult::success(vec![ContentBlock::text(said)]),
+            Ok(Ok(Reply::Picture {
+                said,
+                picture: Picture(jpeg),
+            })) => CallToolResult::success(vec![
+                ContentBlock::text(said),
+                ContentBlock::image(jpeg, "image/jpeg"),
+            ]),
             Ok(Ok(Reply::Refused(why))) => refusal(why),
             Ok(Err(error)) => refusal(explain(&error)),
             Err(error) => refusal(format!("knui-mcp failed: {error}")),
