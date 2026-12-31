@@ -4,6 +4,7 @@
 //! its own and its handlers only send [`Input`]s, so the main thread owns everything that changes.
 
 mod adblock;
+mod agent;
 mod devtools;
 mod downloads;
 mod handlers;
@@ -18,7 +19,7 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
@@ -28,8 +29,8 @@ use cef::{
     Settings, args::Args, sys,
 };
 use knui_wire::{
-    Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, Pick, Profile, Progress,
-    Question, QuestionId,
+    Answer, Command, DownloadId, Event, Failure, FileKind, MenuLine, PageId, Pick, Profile,
+    Progress, Question, QuestionId,
 };
 use rustix::process::{Signal, getpid, kill_process};
 use x11rb::protocol::xproto::Window;
@@ -185,6 +186,7 @@ fn main() -> anyhow::Result<()> {
         browsers: HashMap::new(),
         questions: HashMap::new(),
         asked: 0,
+        acts: Vec::new(),
         running: HashMap::new(),
     };
     engine.run(&inbox);
@@ -303,7 +305,7 @@ struct Browser {
     around: Option<Around>,
     scale: f32,
     /// None for a popup.
-    tools: Option<DevTools>,
+    tools: Option<Arc<DevTools>>,
     leaves: Option<Leave>,
     /// Nothing can respond until there is a new document.
     crashed: bool,
@@ -339,6 +341,8 @@ struct Engine {
     questions: HashMap<QuestionId, (Place, Reply)>,
     /// How many questions there were.
     asked: u32,
+    /// What is done for agents. Each holds on to its page.
+    acts: Vec<JoinHandle<()>>,
     /// The downloads that aren't over, with their files.
     running: HashMap<DownloadId, (PathBuf, Option<DownloadItemCallback>)>,
 }
@@ -370,6 +374,7 @@ impl Engine {
                 let place = Place::Page(page);
                 let outlet = Outlet {
                     place,
+                    profile,
                     inputs: self.inputs.clone(),
                     downloads: Arc::clone(&self.downloads),
                     requests: Arc::clone(&self.requests),
@@ -449,12 +454,32 @@ impl Engine {
                     download.cancel();
                 }
             }
+            Command::Act { page, site, act } => match self.page(page) {
+                Some(Browser {
+                    host,
+                    tools: Some(tools),
+                    ..
+                }) => {
+                    let (host, tools) = (host.clone(), Arc::clone(tools));
+                    let inputs = self.inputs.clone();
+                    self.acts.retain(|act| !act.is_finished());
+                    self.acts.push(thread::spawn(move || {
+                        let did = agent::act(&host, &tools, &site, act);
+                        // It fails only while the engine stops, and then the app hears of that.
+                        let _ = inputs.send(Input::Event(Event::Did { page, did }));
+                    }));
+                }
+                _ => self.tell(&Event::Did {
+                    page,
+                    did: Err(Failure::NoAnswer),
+                })?,
+            },
         }
         Ok(())
     }
 
     fn tools(&self, page: PageId) -> Option<&DevTools> {
-        self.page(page)?.tools.as_ref()
+        self.page(page)?.tools.as_deref()
     }
 
     fn leave(&mut self, page: PageId, way: Way) -> anyhow::Result<()> {
@@ -540,7 +565,7 @@ impl Engine {
                     None
                 });
                 let tools = match place {
-                    Place::Page(_) => Some(DevTools::new(host.clone())),
+                    Place::Page(_) => Some(Arc::new(DevTools::new(host.clone()))),
                     Place::Popup { .. } => None,
                 };
                 let browser = Browser {
@@ -819,7 +844,11 @@ impl Engine {
         let mut unfinished: Vec<PathBuf> =
             self.running.into_values().map(|(path, _)| path).collect();
         let deadline = Instant::now() + CLOSE_PAGES;
-        while !browsers.is_empty() && Instant::now() < deadline {
+        // An act ends with its page.
+        let acts = self.acts;
+        let is_done =
+            |browsers: &Browsers| browsers.is_empty() && acts.iter().all(JoinHandle::is_finished);
+        while !is_done(&browsers) && Instant::now() < deadline {
             match inbox.recv_timeout(CLOSE_GONE) {
                 Ok(Input::Created { host, .. }) => host.close_browser(1),
                 Ok(Input::Closed(place)) => {

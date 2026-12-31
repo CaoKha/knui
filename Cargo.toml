@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/knui", "crates/knui-core", "crates/knui-terminal", "crates/knui-web", "crates/knui-wire"]
+members = ["crates/knui", "crates/knui-core", "crates/knui-mcp", "crates/knui-terminal", "crates/knui-web", "crates/knui-wire"]
 exclude = [".local"]
 
 [workspace.package]

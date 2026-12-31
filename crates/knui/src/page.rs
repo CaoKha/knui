@@ -6,6 +6,7 @@ use knui_core::PaneId;
 use knui_wire::{Answer, Progress, Question, Scheme, Use};
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 
+use crate::agents::SessionId;
 use crate::icons;
 use crate::look::{Look, SAID, SMALL};
 use crate::shell::{self, Part, State};
@@ -116,6 +117,10 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
                 .map(|download| file(s.look(), pane, download)),
         );
     let asked = page.question().map(|asked| question(s.look(), pane, asked));
+    let asked = asked.or_else(|| {
+        let (session, said) = s.agents.question(pane)?;
+        Some(agent_question(s.look(), session, said))
+    });
     col().w_full().child(bar).children(asked)
 }
 
@@ -194,6 +199,44 @@ fn file(look: &Look, pane: PaneId, download: &Download) -> El {
         }))
 }
 
+/// The line under the bar with what the user is asked.
+fn line(look: &Look, said: El) -> El {
+    row()
+        .w_full()
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .fill(look.raised.alpha(0.5))
+        .border_sides([0.0, 0.0, LINE, 0.0], look.border)
+        .child(said.font(SAID).color(look.text).grow(1.0).min_w(0.0))
+}
+
+/// A way to answer in that line.
+fn way(look: &Look, sign: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    word(look, sign, press)
+        .focusable(true)
+        .press_on_return()
+        .on_focus_change(left)
+}
+
+fn left(s: &mut State, focused: bool, tx: &mut Tx) {
+    if !focused {
+        s.left(tx);
+    }
+}
+
+/// What an agent asks about the page. The keyboard stays where it is, so that nobody agrees by accident.
+fn agent_question(look: &Look, session: SessionId, said: String) -> El {
+    let answer =
+        move |allows| move |s: &mut State, tx: &mut Tx| s.answer_agent(session, allows, tx);
+    // All of it, as the end of a long host is what tells whose it is.
+    line(look, text(said).wrap_anywhere())
+        .child(way(look, "Allow", answer(true)))
+        .child(way(look, "Not now", answer(false)))
+        .on_escape(answer(false))
+}
+
 /// What the page asks, with the ways to answer.
 fn question(look: &Look, pane: PaneId, asked: &Asked) -> El {
     let id = asked.id;
@@ -212,11 +255,6 @@ fn question(look: &Look, pane: PaneId, asked: &Asked) -> El {
         }
     };
     let takes_answer = Part::Answer(id).key(pane);
-    let left = |s: &mut State, focused, tx: &mut Tx| {
-        if !focused {
-            s.left(tx);
-        }
-    };
     let field = asked.field.as_ref().map(|edit| {
         field(look, edit)
             .key(takes_answer.clone())
@@ -229,39 +267,17 @@ fn question(look: &Look, pane: PaneId, asked: &Asked) -> El {
             .on_submit(answer(Asked::yes))
             .on_focus_change(left)
     });
-    let button = |sign: &str, press| {
-        word(look, sign, press)
-            .focusable(true)
-            .press_on_return()
-            .on_focus_change(left)
-    };
-    let yes = button(yes, answer(Asked::yes));
+    let yes = way(look, yes, answer(Asked::yes));
     // A permission leaves the keyboard with the page, so that nobody agrees by accident.
     let yes = if field.is_none() && asked.is_dialog() {
         yes.key(takes_answer)
     } else {
         yes
     };
-    let strip = row()
-        .w_full()
-        .px(12.0)
-        .py(6.0)
-        .gap(8.0)
-        .center_y()
-        .fill(look.raised.alpha(0.5))
-        .border_sides([0.0, 0.0, LINE, 0.0], look.border)
-        .child(
-            text(said)
-                .font(SAID)
-                .color(look.text)
-                .wrap()
-                .max_lines(LINES)
-                .grow(1.0)
-                .min_w(0.0),
-        )
+    let strip = line(look, text(said).wrap().max_lines(LINES))
         .children(field)
         .child(yes)
-        .children(no.map(|no| button(no, answer(|_| Answer::No))));
+        .children(no.map(|no| way(look, no, answer(|_| Answer::No))));
     match no {
         Some(_) => strip.on_escape(answer(|_| Answer::No)),
         None => strip.on_escape(answer(Asked::yes)),

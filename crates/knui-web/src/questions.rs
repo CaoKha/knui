@@ -269,6 +269,10 @@ wrap_dialog_handler! {
             callback: Option<&mut FileDialogCallback>,
         ) -> c_int {
             let Some(callback) = callback else { return 0 };
+            if self.outlet.is_for_agents() {
+                callback.cancel();
+                return 1;
+            }
             let pick = match mode {
                 FileDialogMode::OPEN_MULTIPLE => Pick::Files,
                 FileDialogMode::OPEN_FOLDER => Pick::Folder,

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use knui_core::{Page, PaneId, Panel as Saved, View, ViewId};
+use knui_core::{Activity, Page, PaneId, Panel as Saved, View, ViewId};
 use rune::{Color, Cursor, Cx, El, Icon, ScrollSpec, Tx, Waker, col, el, icon, row, text};
 
 use crate::changes::{self, Changes};
@@ -17,7 +17,7 @@ use crate::look::{HEADING, Look, PLAIN, SAID, SMALL};
 use crate::menu::{self, Menu, Pick as Choice};
 use crate::shell::{self, State};
 use crate::view::{self, GAP, LINE, Label, TOP, button, card, strip};
-use crate::{page, web};
+use crate::{page, sidebar, web};
 
 const WIDTH: f32 = 540.0;
 const LEAST: f32 = 360.0;
@@ -308,7 +308,10 @@ fn tab(s: &State, view: &View, shown: bool) -> El {
             sign: s.pane_icon(page.id, 12.0),
             title: s.pane_title(page.id),
             typed: None,
-            after: None,
+            after: s
+                .agents
+                .question(page.id)
+                .map(|_| sidebar::mark(s.look(), Activity::Blocked)),
         },
         View::Changes => {
             let count = s.panel.root().and_then(|root| s.panel.changes.count(root));

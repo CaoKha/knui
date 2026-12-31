@@ -52,7 +52,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy ./target/knui_amd64.deb
           knui-server help
-          ldd /opt/knui/knui /opt/knui/knui-server /opt/knui/knui-web /opt/knui/libcef.so > libraries.txt
+          ldd /opt/knui/knui /opt/knui/knui-mcp /opt/knui/knui-server /opt/knui/knui-web /opt/knui/libcef.so > libraries.txt
           if grep 'not found' libraries.txt; then exit 1; fi
           sudo grep '^knui ' /sys/kernel/security/apparmor/profiles
       - name: Get the rules for ads without Node

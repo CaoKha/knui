@@ -33,7 +33,7 @@ pub use server::serve;
 pub use terminal::Terminal;
 pub use viewer::Viewer;
 use wire::FromApp;
-pub use wire::{Activity, Foreground, State, Status};
+pub use wire::{Activity, Foreground, State, Status, pages_socket};
 pub use workspace::Workspace;
 
 /// The workspace, as knui-server has it.

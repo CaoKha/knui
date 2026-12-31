@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use cef::wrapper::byte_read_handler::{ByteReadHandler, ByteStream};
 use cef::wrapper::stream_resource_handler::StreamResourceHandler;
 use cef::*;
-use knui_wire::{Event, Key, Keys, PageId, ParentWindow, Shortcut};
+use knui_wire::{Event, Key, Keys, PageId, ParentWindow, Profile, Shortcut};
 
 use crate::Input;
 use crate::adblock::{Harmless, Hiding, Requests, Verdict};
@@ -58,6 +58,7 @@ impl Place {
 #[derive(Clone)]
 pub(crate) struct Outlet {
     pub(crate) place: Place,
+    pub(crate) profile: Profile,
     pub(crate) inputs: SyncSender<Input>,
     /// Where files are saved.
     pub(crate) downloads: Arc<Path>,
@@ -75,6 +76,11 @@ impl Outlet {
 
     pub(crate) fn event(&self, event: Event) {
         self.send(Input::Event(event));
+    }
+
+    /// Whether agents may use it. Then it saves no files, and opens no windows and no dialogs for files.
+    pub(crate) fn is_for_agents(&self) -> bool {
+        self.profile == Profile::Agents
     }
 
     /// What CEF calls for this place.
@@ -361,6 +367,9 @@ wrap_life_span_handler! {
                 if let Some(url) = url {
                     self.outlet.event(Event::NewPage { beside: page, url: url.to_string() });
                 }
+                return BLOCK;
+            }
+            if self.outlet.is_for_agents() {
                 return BLOCK;
             }
             let place = Place::Popup { page, opener: browser.identifier(), number };
