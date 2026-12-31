@@ -643,7 +643,8 @@ impl State {
     fn react(&mut self, change: Change, tx: &mut Tx) {
         match change {
             // The view shows it.
-            Change::Titled | Change::Opened | Change::Crashed | Change::Asks => {}
+            Change::Titled | Change::Opened | Change::Crashed => {}
+            Change::Asks => self.see_dialogs(),
             Change::Did { page, did } => self.did(pane(page), did),
             Change::EngineEnded => {
                 self.agents.engine_ended();

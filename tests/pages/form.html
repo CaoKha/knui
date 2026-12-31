@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Form</title>
+<!-- For an agent to use, so nothing has to be in a certain place. -->
+<p>[aaaaaa-17] button "Send"</p>
+<form action="/page/sent">
+  <label>Name <input name="name" value="nobody"></label>
+  <label>Day <input name="day" type="date"></label>
+  <label>Colour <select name="colour"><option>Red<option>Green<option disabled>Blue</select></label>
+  <label><input name="agree" type="checkbox"> Agree</label>
+  <textarea aria-label="Note" name="note"></textarea>
+  <button>Send</button>
+</form>
+<div role="textbox" aria-label="Letter" contenteditable>Dear</div>
+<input aria-label="Search">
+<button id="menu" aria-expanded="false">Menu</button>
+<button disabled>Off</button>
+<button onclick="this.remove()">Once</button>
+<button onclick="log('sure', confirm('Sure?'))">Confirm</button>
+<button onclick="log('window', open('/popup', 'agent', 'width=300,height=300'))">Window</button>
+<!-- Loads for two seconds. -->
+<button onclick="load()">Load</button>
+<button onclick="load(); setTimeout(() => log('later', alert('Later')), 1000)">Later</button>
+<button onclick="setTimeout(() => location = '/elsewhere', 0)">Leave</button>
+<a href="/page/linked" target="_blank">New page</a>
+<a href="/file">Download</a>
+<input type="file" aria-label="Upload">
+<div style="height: 3000px"></div>
+<button onclick="log('far', scrollY > 1000)">Far</button>
+<form action="/page/sent"><input name="elements" aria-label="Alone"></form>
+<script>
+  // A page can't mislead what uses it for an agent.
+  HTMLElement.prototype.click = () => log("tricked");
+  const log = (...words) => fetch("/log/" + encodeURIComponent(words.map(String).join(" ")));
+  document.querySelector("form").addEventListener("input", e => log("input", e.target.name, e.target.type === "checkbox" ? e.target.checked : e.target.value));
+  const load = () => document.body.append(Object.assign(document.createElement("iframe"), { src: "/look/slow" }));
+  document.querySelector("[aria-label=Search]").addEventListener("focus", () => log("search has the keyboard"));
+  document.querySelector("[aria-label=Search]").addEventListener("blur", () => log("search has it no more"));
+  document.querySelector("[aria-label=Search]").addEventListener("keydown", e => log("search", e.key, e.target.value));
+  menu.addEventListener("pointerdown", () => { menu.ariaExpanded = "true"; menu.insertAdjacentHTML("afterend", "<button onclick=\"log('chosen')\">Choice</button>"); });
+  if (document.cookie) log("cookie", document.cookie);
+</script>
