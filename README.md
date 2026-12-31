@@ -2,43 +2,26 @@
 
 A desktop app for running coding agents beside live web pages. See [BRIEF.md](BRIEF.md), and [DESIGN.md](DESIGN.md) for how it looks and its keys.
 
-```sh
-scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
-. scripts/env.sh && scripts/gently.sh cargo build --release
-target/release/knui ~/some/project https://example.com   # opens both, beside what was open before
-tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, scripts, usage, worktrees, removal, panel, changes, browse, look, soak <seconds>
-tests/run.sh agent                                  # a real Claude Code session, with your login
-tests/run.sh all                                    # everything together, with an agent, for two hours
-tests/core.sh                                       # layout and terminals, on servers of its own
-```
+## Install
 
-The web engine only runs with Chromium's sandbox on, which needs an AppArmor profile on Ubuntu. The profile only covers a folder named `knui` in your home folder. Install it once, then check it:
+On Ubuntu 24.04 or newer, on a 64-bit Intel or AMD computer:
 
 ```sh
-sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/knui-web
-tests/run.sh sandbox
+curl -fLO https://github.com/CaoKha/knui/releases/latest/download/knui_amd64.deb
+sudo apt install ./knui_amd64.deb
 ```
 
-Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList. It needs Node 22.13 or later. Run it again to update them, and start Knui again. The shield beside the address allows the ads of a site, for one that doesn't work without them:
+Then start Knui from the app menu, or with `knui ~/some/project https://example.com`, which opens both beside what was open before. To update it, do the same again and restart Knui. `sudo apt remove knui` removes it, and your settings and logins stay.
+
+The package also has the AppArmor profile that lets Chromium's sandbox run on Ubuntu. Elsewhere, [build it yourself](#build-it-yourself).
+
+Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList, now and again each week. It needs Node 22.13 or later. Knui uses new rules from its next start. The shield beside the address allows the ads of a site, for one that doesn't work without them:
 
 ```sh
-scripts/adblock.sh
+/opt/knui/adblock.sh && systemctl --user enable --now knui-adblock.timer
 ```
 
-To fetch them each week, add a timer once. Knui uses them from its next start, and the timer needs this again if the folder moves:
-
-```sh
-mkdir -p ~/.config/systemd/user && cp packaging/knui-adblock.timer ~/.config/systemd/user/
-sed "s|^ExecStart=|ExecStart=$PWD/|" packaging/knui-adblock.service > ~/.config/systemd/user/knui-adblock.service
-systemctl --user daemon-reload && systemctl --user enable --now knui-adblock.timer
-```
-
-To start it from the app menu, add it there once. The entry starts the build in this folder, so do it again if the folder moves:
-
-```sh
-install -Dm 644 packaging/knui.svg ~/.local/share/icons/hicolor/scalable/apps/knui.svg
-sed "s|^Exec=.*|Exec=$PWD/target/release/knui|" packaging/knui.desktop > ~/.local/share/applications/knui.desktop
-```
+## Use
 
 A right click on a space makes a git worktree in `~/.knui/worktrees/<repository>/<branch>`. A new branch starts from the commit that the space is on. The same menu opens the other worktrees of the repository, and removes one after it has named what would be lost.
 
@@ -60,7 +43,7 @@ Pages save files in your downloads folder. The panel reads changes with `git`, a
 
 ## Scripts
 
-`knui-server` runs and uses terminals for scripts, with the window open or closed. It is beside `knui`, in `target/release`:
+`knui-server` runs and uses terminals for scripts, with the window open or closed:
 
 ```sh
 knui-server run --name abc-7 --cwd ~/some/project --label issue=ABC-7 -- claude "fix the login"
@@ -80,6 +63,44 @@ knui-server kill abc-7
 - What you allow a site stays allowed: there is no list to take it back.
 - A link that opens a tab can't talk back to the page it came from. Windows can.
 - A page notices each click as if it lost the keyboard for a moment.
+
+## Build it yourself
+
+```sh
+scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
+. scripts/env.sh && scripts/gently.sh cargo build --release
+target/release/knui
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, scripts, usage, worktrees, removal, panel, changes, browse, look, soak <seconds>
+tests/run.sh agent                                  # a real Claude Code session, with your login
+tests/run.sh all                                    # everything together, with an agent, for two hours
+tests/core.sh                                       # layout and terminals, on servers of its own
+scripts/gently.sh scripts/package.sh                # makes the package, target/knui_amd64.deb
+```
+
+The web engine only runs with Chromium's sandbox on, which needs an AppArmor profile on Ubuntu. The one for your own build only covers a folder named `knui` in your home folder. Install it once, then check it:
+
+```sh
+sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/knui-web
+tests/run.sh sandbox
+```
+
+`scripts/adblock.sh` fetches the rules for ads. For a timer and an entry in the app menu that use this folder, do this once, and again if the folder moves:
+
+```sh
+mkdir -p ~/.config/systemd/user && cp packaging/knui-adblock.timer ~/.config/systemd/user/
+sed "s|^ExecStart=|ExecStart=$PWD/|" packaging/knui-adblock.service > ~/.config/systemd/user/knui-adblock.service
+systemctl --user daemon-reload && systemctl --user enable --now knui-adblock.timer
+install -Dm 644 packaging/knui.svg ~/.local/share/icons/hicolor/scalable/apps/knui.svg
+sed "s|^Exec=.*|Exec=$PWD/target/release/knui|" packaging/knui.desktop > ~/.local/share/applications/knui.desktop
+```
+
+## Release
+
+Set `version` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and merge both. Then push a tag of that version, and GitHub builds the package and publishes it:
+
+```sh
+git tag v0.0.1 && git push origin v0.0.1
+```
 
 ## The code
 

@@ -1,0 +1,10 @@
+# Installed by the package. It allows everything, and only exists to let Knui's web engine create user
+# namespaces, which Chromium's sandbox needs and Ubuntu blocks for programs without a profile.
+# Only root can change the program at this path.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile knui /opt/knui/knui-web flags=(unconfined) {
+  userns,
+}
