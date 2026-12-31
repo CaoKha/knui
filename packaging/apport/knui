@@ -1,0 +1,4 @@
+# Installed by the package. Chromium's graphics process crashes when its window goes while it starts, such as when Knui
+# is killed then. Ubuntu would report that, with what pages had in memory, and offer to start the process again. It
+# can't run alone, and fills the system log until it is stopped.
+/opt/knui/knui-web

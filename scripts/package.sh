@@ -47,6 +47,7 @@ strip --strip-unneeded "$app"/{knui,knui-server,knui-web,*.so*}
 ln -s /opt/knui/knui /opt/knui/knui-server "$root/usr/bin"
 
 install -Dm 644 packaging/apparmor/knui "$root/etc/apparmor.d/knui"
+install -Dm 644 packaging/apport/knui "$root/etc/apport/report-ignore/knui"
 install -Dm 644 packaging/knui.desktop "$root/usr/share/applications/knui.desktop"
 install -Dm 644 packaging/knui.svg "$root/usr/share/icons/hicolor/scalable/apps/knui.svg"
 install -m 644 packaging/knui-adblock.timer "$root/usr/lib/systemd/user"
@@ -80,7 +81,7 @@ Description: Coding agents beside live web pages
  A desktop app that runs coding agents in terminals, beside web pages in a
  Chromium of its own.
 END
-echo /etc/apparmor.d/knui > "$root/DEBIAN/conffiles"
+printf '%s\n' /etc/apparmor.d/knui /etc/apport/report-ignore/knui > "$root/DEBIAN/conffiles"
 install -t "$root/DEBIAN" packaging/deb/{postinst,prerm}
 
 chmod -R u=rwX,go=rX "$root"
