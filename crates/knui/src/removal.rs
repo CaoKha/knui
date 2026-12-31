@@ -398,9 +398,10 @@ fn program_in(root: &Path, shells: &[u32]) -> Option<String> {
 mod tests {
     use std::ffi::OsStr;
     use std::fs::Permissions;
+    use std::io::Read;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::SystemTime;
 
     use super::*;
@@ -651,8 +652,13 @@ mod tests {
     fn a_program_in_the_folder_is_in_the_way() {
         let (_place, root) = place("program");
         let mut fork = Command::new("setsid");
-        fork.args(["--fork", "sleep", "60"]).current_dir(&root);
-        assert!(fork.status().unwrap().success());
+        fork.args(["--fork", "tail", "-f", "kept"]).current_dir(&root);
+        let mut fork = fork.stdout(Stdio::piped()).spawn().unwrap();
+        // It is in the folder as "setsid" already before it is "tail", which writes what is in the file.
+        let mut wrote = [0];
+        let mut output = fork.stdout.take().unwrap();
+        output.read_exact(&mut wrote).unwrap();
+        assert!(fork.wait().unwrap().success());
         let said = refusal(&root);
         let pid = said
             .split(|c: char| !c.is_ascii_digit())
@@ -663,7 +669,7 @@ mod tests {
         assert!(Command::new("kill").arg(pid).status().unwrap().success());
         assert_eq!(
             said,
-            format!("sleep (process {pid}) still works in this folder.")
+            format!("tail (process {pid}) still works in this folder.")
         );
         assert!(ends);
     }
