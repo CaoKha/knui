@@ -12,13 +12,13 @@ mod questions;
 mod scheme;
 mod x11;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -182,6 +182,7 @@ fn main() -> anyhow::Result<()> {
         downloads: Path::new(downloads).into(),
         requests,
         keyboard: Arc::default(),
+        lent: Arc::default(),
         events,
         browsers: HashMap::new(),
         questions: HashMap::new(),
@@ -336,6 +337,7 @@ struct Engine {
     downloads: Arc<Path>,
     requests: Arc<Requests>,
     keyboard: Arc<Mutex<Option<PageId>>>,
+    lent: Arc<Mutex<HashSet<PageId>>>,
     events: File,
     browsers: Browsers,
     questions: HashMap<QuestionId, (Place, Reply)>,
@@ -379,6 +381,7 @@ impl Engine {
                     downloads: Arc::clone(&self.downloads),
                     requests: Arc::clone(&self.requests),
                     keyboard: Arc::clone(&self.keyboard),
+                    lent: Arc::clone(&self.lent),
                 };
                 let context = match profile {
                     Profile::User => &mut self.context,
@@ -454,6 +457,13 @@ impl Engine {
                     download.cancel();
                 }
             }
+            Command::Lend { page, lent } => {
+                if lent && self.page(page).is_some() {
+                    self.lent().insert(page);
+                } else {
+                    self.lent().remove(&page);
+                }
+            }
             Command::Act { page, site, act } => match self.page(page) {
                 Some(Browser {
                     host,
@@ -476,6 +486,10 @@ impl Engine {
             },
         }
         Ok(())
+    }
+
+    fn lent(&self) -> MutexGuard<'_, HashSet<PageId>> {
+        self.lent.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn tools(&self, page: PageId) -> Option<&DevTools> {
@@ -602,6 +616,7 @@ impl Engine {
                 }
                 self.withdraw(place, |_| true)?;
                 if let Place::Page(page) = place {
+                    self.lent().remove(&page);
                     // Nobody would see what they ask.
                     for (popup, browser) in &self.browsers {
                         if popup.page() == page

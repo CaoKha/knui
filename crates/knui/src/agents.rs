@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use knui_core::{PaneId, ViewId};
+use knui_core::{Page as SavedPage, PaneId, ViewId};
 use knui_wire::{Act, Ask, Failure, Reply, Request, Site};
 use rune::{Tx, Waker};
 use thiserror::Error;
@@ -37,11 +37,28 @@ pub(crate) struct Agents {
     sessions: BTreeMap<SessionId, Session>,
     /// What the engine does with a page. That is one thing at a time.
     acts: HashMap<PaneId, Doing>,
+    /// The pages of the user that all agents may use, each only at this site.
+    lent: HashMap<PaneId, Site>,
+    /// The page that the user wants to lend, while they are told what that means.
+    lends: Option<Question>,
+    /// Whether they were told.
+    knows: bool,
+    /// When a page last came to another site, or was taken back. A press just after that was for what was there
+    /// before.
+    changed: HashMap<PaneId, Instant>,
 }
 
 /// An agent, as long as its `knui-mcp` is connected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SessionId(u32);
+
+/// Who started a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    Agent(SessionId),
+    /// With the button of a page.
+    User,
+}
 
 struct Session {
     /// What it calls itself.
@@ -57,7 +74,7 @@ enum Verdict {
     Refused,
 }
 
-/// Whether an agent may use a site. An agent has one at a time.
+/// Whether agents may use a site. An agent has one at a time.
 struct Question {
     page: PaneId,
     site: Site,
@@ -79,7 +96,8 @@ enum Incoming {
 struct Doing {
     /// Where the agent may do it.
     site: Site,
-    caller: Caller,
+    /// None once it was told that it may not.
+    caller: Option<Caller>,
 }
 
 /// Takes the one answer to a request.
@@ -126,6 +144,10 @@ enum Refusal {
     NoAnswer,
     #[error("The page was closed.")]
     Closed,
+    #[error(
+        "You may not use the page any more: the user stopped that, or it went to another site."
+    )]
+    TakenBack,
     #[error("Knui's web engine stopped. Try again in a few seconds.")]
     NoEngine,
 }
@@ -151,10 +173,18 @@ impl Caller {
     }
 }
 
+impl Doing {
+    fn refuse(&mut self, refusal: Refusal) {
+        if let Some(caller) = self.caller.take() {
+            caller.tell(Err(refusal));
+        }
+    }
+}
+
 impl Question {
     /// Whether the user can have read it, as the last press can be for what was there before.
     fn is_read(&self) -> bool {
-        self.seen.is_some_and(|seen| seen.elapsed() >= TO_READ)
+        self.seen.is_some_and(is_long_ago)
     }
 }
 
@@ -185,6 +215,11 @@ impl Session {
     }
 }
 
+/// Whether the user can have read what shows since then.
+fn is_long_ago(then: Instant) -> bool {
+    then.elapsed() >= TO_READ
+}
+
 /// What an agent calls itself, as one short line that can't pretend to be more.
 fn name(said: &str) -> String {
     let is_plain = |letter: &char| letter.is_alphanumeric() || " -_.".contains(*letter);
@@ -209,11 +244,29 @@ impl Agents {
             requests,
             sessions: BTreeMap::new(),
             acts: HashMap::new(),
+            lent: HashMap::new(),
+            lends: None,
+            knows: false,
+            changed: HashMap::new(),
         }
     }
 
+    /// Whether agents may use this page of the user.
+    pub(crate) fn is_lent(&self, page: PaneId) -> bool {
+        self.lent.contains_key(&page)
+    }
+
     /// What asks the user something about a page: who, and what to say.
-    pub(crate) fn question(&self, page: PaneId) -> Option<(SessionId, String)> {
+    pub(crate) fn question(&self, page: PaneId) -> Option<(Asker, String)> {
+        if let Some(question) = &self.lends
+            && question.page == page
+        {
+            let said = format!(
+                "Let coding agents use this page? They act with your login at {}, until it goes to another site or you press the robot again.",
+                question.site
+            );
+            return Some((Asker::User, said));
+        }
         self.sessions.iter().find_map(|(id, session)| {
             let question = session.question.as_ref()?;
             let does = match question.url {
@@ -221,20 +274,23 @@ impl Agents {
                 None => "use",
             };
             let said = format!("{} wants to {does} {}.", session.agent, question.site);
-            (question.page == page).then_some((*id, said))
+            (question.page == page).then_some((Asker::Agent(*id), said))
         })
     }
 
     /// Tells which page has its question in sight.
     pub(crate) fn see(&mut self, page: Option<PaneId>) {
         let shown = page.and_then(|page| Some(self.question(page)?.0));
-        for (id, session) in &mut self.sessions {
-            if let Some(question) = &mut session.question {
-                question.seen = question
-                    .seen
-                    .or_else(|| Some(Instant::now()))
-                    .filter(|_| shown == Some(*id));
-            }
+        let of_agents = self.sessions.iter_mut().filter_map(|(id, session)| {
+            let question = session.question.as_mut()?;
+            Some((Asker::Agent(*id), question))
+        });
+        let of_user = self.lends.iter_mut().map(|lends| (Asker::User, lends));
+        for (asker, question) in of_agents.chain(of_user) {
+            question.seen = question
+                .seen
+                .or_else(|| Some(Instant::now()))
+                .filter(|_| shown == Some(asker));
         }
     }
 
@@ -245,15 +301,33 @@ impl Agents {
                 session.sites.insert(gone.site, Verdict::Refused);
             }
         }
-        for (_, doing) in self.acts.extract_if(|page, _| !exists(*page)) {
-            doing.caller.tell(Err(Refusal::Closed));
+        for (_, mut doing) in self.acts.extract_if(|page, _| !exists(*page)) {
+            doing.refuse(Refusal::Closed);
         }
+        self.lent.retain(|page, _| exists(*page));
+        self.changed.retain(|page, _| exists(*page));
+        self.lends.take_if(|lends| !exists(lends.page));
     }
 
+    /// The next engine lends nothing until the user says so again.
     pub(crate) fn engine_ended(&mut self) {
-        for (_, doing) in self.acts.drain() {
-            doing.caller.tell(Err(Refusal::NoEngine));
+        for (_, mut doing) in self.acts.drain() {
+            doing.refuse(Refusal::NoEngine);
         }
+        self.lent.clear();
+        self.lends = None;
+    }
+
+    /// Whether an agent may use a page now.
+    fn allows(&self, id: SessionId, saved: &SavedPage, page: &Page) -> bool {
+        let site = Site::of(&page.url);
+        site.is_some_and(|site| {
+            if saved.agents {
+                self.sessions[&id].sites.get(&site) == Some(&Verdict::Allowed)
+            } else {
+                self.lent.get(&saved.id) == Some(&site)
+            }
+        })
     }
 }
 
@@ -297,13 +371,19 @@ impl State {
 
     /// The pages that an agent may use.
     fn list_for(&self, id: SessionId) -> String {
-        let session = &self.agents.sessions[&id];
         let mut said = String::new();
         let mut others = 0;
         for saved in self.layout().into_iter().flat_map(|layout| layout.pages()) {
             let page = self.web.page(shell::page(saved.id));
-            match page.filter(|page| saved.agents && is_allowed(session, page)) {
-                Some(page) => said.push_str(&format!("{}\n", describe(saved.id, page))),
+            match page.filter(|page| self.agents.allows(id, saved, page)) {
+                Some(page) => {
+                    let whose = if saved.agents {
+                        ""
+                    } else {
+                        " (the user's own, with their logins)"
+                    };
+                    said.push_str(&format!("{}{whose}\n", describe(saved.id, page)));
+                }
                 None => others += 1,
             }
         }
@@ -311,7 +391,9 @@ impl State {
             said.push_str("There is no page that you may use. \"open\" opens one.\n");
         }
         if others > 0 {
-            said.push_str(&format!("Pages that you may not use: {others}.\n"));
+            said.push_str(&format!(
+                "Pages that you may not use: {others}. The user can let you use one of theirs with the robot in its bar.\n"
+            ));
         }
         said
     }
@@ -359,7 +441,13 @@ impl State {
         match self.site_for(id, page) {
             Ok(site) => {
                 self.web.act(shell::page(page), site.clone(), act);
-                self.agents.acts.insert(page, Doing { site, caller });
+                self.agents.acts.insert(
+                    page,
+                    Doing {
+                        site,
+                        caller: Some(caller),
+                    },
+                );
             }
             Err(refusal) => caller.tell(Err(refusal)),
         }
@@ -368,18 +456,21 @@ impl State {
     /// The site of a page that an agent may use now. Asks the user if they haven't said yet.
     fn site_for(&mut self, id: SessionId, pane: PaneId) -> Result<Site, Refusal> {
         let saved = self.layout().and_then(|layout| layout.page(pane));
-        saved.filter(|page| page.agents).ok_or(Refusal::NoPage)?;
-        let page = self.web.page(shell::page(pane)).ok_or(Refusal::NotOpen)?;
-        let Some(session) = self.agents.sessions.get_mut(&id) else {
+        let saved = saved.ok_or(Refusal::NoPage)?;
+        let page = self.web.page(shell::page(pane));
+        let is_users = !saved.agents;
+        if is_users && !page.is_some_and(|page| self.agents.allows(id, saved, page)) {
             return Err(Refusal::NoPage);
-        };
+        }
+        let page = page.ok_or(Refusal::NotOpen)?;
+        let session = self.agents.sessions.get_mut(&id).ok_or(Refusal::NoPage)?;
         if let Some(question) = &session.question
             && question.page == pane
         {
             return Err(Refusal::Waits);
         }
         let site = Site::of(&page.url).ok_or(Refusal::NotOpen)?;
-        if !session.may_use(&site)? {
+        if !is_users && !session.may_use(&site)? {
             session.question = Some(Question {
                 page: pane,
                 site,
@@ -406,7 +497,11 @@ impl State {
     /// Tells an agent what came of its request.
     pub(crate) fn did(&mut self, pane: PaneId, did: Result<String, Failure>) {
         // None if it was told already, as when the page closed.
-        let Some(Doing { site, caller }) = self.agents.acts.remove(&pane) else {
+        let Some(Doing {
+            site,
+            caller: Some(caller),
+        }) = self.agents.acts.remove(&pane)
+        else {
             return;
         };
         let page = self.web.page(shell::page(pane)).ok_or(Refusal::Closed);
@@ -423,23 +518,92 @@ impl State {
         }));
     }
 
-    /// The user answers the question of an agent.
-    pub(crate) fn answer_agent(&mut self, id: SessionId, allows: bool, tx: &mut Tx) {
+    /// Lets agents use a page of the user at its site, or no longer.
+    pub(crate) fn toggle_lent(&mut self, pane: PaneId, _: &mut Tx) {
+        let asked = self.agents.lends.take_if(|lends| lends.page == pane);
+        if asked.is_some() || self.take_back(pane) {
+            return;
+        }
+        let changed = self.agents.changed.get(&pane);
+        if changed.is_some_and(|changed| !is_long_ago(*changed)) {
+            return;
+        }
+        let page = self.web.page(shell::page(pane));
+        let page = page.filter(|page| page.is_open());
+        if let Some(site) = page.and_then(|page| Site::of(&page.url)) {
+            let question = Question {
+                page: pane,
+                site,
+                url: None,
+                seen: None,
+            };
+            if self.agents.knows {
+                self.lend(question);
+            } else {
+                self.agents.lends = Some(question);
+            }
+        }
+    }
+
+    fn lend(&mut self, Question { page, site, .. }: Question) {
+        self.web.lend(shell::page(page), true);
+        self.agents.lent.insert(page, site);
+    }
+
+    /// Returns whether agents could use the page.
+    fn take_back(&mut self, pane: PaneId) -> bool {
+        let was_lent = self.agents.lent.remove(&pane).is_some();
+        if was_lent {
+            self.agents.changed.insert(pane, Instant::now());
+            self.web.lend(shell::page(pane), false);
+            if let Some(doing) = self.agents.acts.get_mut(&pane) {
+                doing.refuse(Refusal::TakenBack);
+            }
+        }
+        was_lent
+    }
+
+    /// Takes a page back that went to another site.
+    pub(crate) fn left_site(&mut self, pane: PaneId, tx: &Tx) {
+        self.take_back(pane);
+        self.agents.changed.insert(pane, Instant::now());
+        let lends = self.agents.lends.take_if(|lends| lends.page == pane);
+        if lends.is_some() {
+            self.question_went(tx);
+        }
+    }
+
+    /// The user answers a question.
+    pub(crate) fn answer_agent(&mut self, asker: Asker, allows: bool, tx: &mut Tx) {
         let verdict = if allows {
             Verdict::Allowed
         } else {
             Verdict::Refused
         };
-        let session = self.agents.sessions.get_mut(&id);
-        let Some(question) = session.and_then(|session| session.answer(verdict)) else {
-            return;
+        let question = match asker {
+            Asker::Agent(id) => {
+                let session = self.agents.sessions.get_mut(&id);
+                session.and_then(|session| session.answer(verdict))
+            }
+            Asker::User => self.agents.lends.take_if(|lends| lends.is_read()),
         };
-        if !allows {
-            self.close_unopened(&question, tx);
-        } else if let Some(url) = question.url {
-            self.web.load(shell::page(question.page), url);
+        match (asker, verdict, question) {
+            (Asker::Agent(_), Verdict::Allowed, Some(question)) => {
+                if let Some(url) = question.url {
+                    self.web.load(shell::page(question.page), url);
+                }
+            }
+            (Asker::Agent(_), Verdict::Refused, Some(question)) => {
+                self.close_unopened(&question, tx);
+            }
+            (Asker::User, Verdict::Allowed, Some(question)) => {
+                self.agents.knows = true;
+                self.lend(question);
+            }
+            (Asker::User, Verdict::Refused, _) | (_, _, None) => {}
         }
-        // Else Rune gives the keyboard to the page when the pressed button goes.
+        // Else Rune gives the keyboard to the page when the pressed button goes. One that was pressed too soon
+        // would keep it, and the next space would press it again.
         tx.blur();
         self.refocus(tx);
     }
@@ -451,11 +615,6 @@ impl State {
             self.change(tx, |layout| layout.close(question.page));
         }
     }
-}
-
-fn is_allowed(session: &Session, page: &Page) -> bool {
-    let site = Site::of(&page.url);
-    site.is_some_and(|site| session.sites.get(&site) == Some(&Verdict::Allowed))
 }
 
 /// Without its title, which can still be that of the site before, or pretend to be from Knui.

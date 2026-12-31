@@ -1,5 +1,6 @@
 //! What CEF calls, on its own threads. Each handler only passes on what it was told.
 
+use std::collections::HashSet;
 use std::ffi::c_int;
 use std::path::Path;
 use std::sync::mpsc::SyncSender;
@@ -66,6 +67,8 @@ pub(crate) struct Outlet {
     pub(crate) requests: Arc<Requests>,
     /// The page that may take the keyboard. CEF asks on its own thread, and needs the answer at once.
     pub(crate) keyboard: Arc<Mutex<Option<PageId>>>,
+    /// The pages of the user that agents may use.
+    pub(crate) lent: Arc<Mutex<HashSet<PageId>>>,
 }
 
 impl Outlet {
@@ -80,7 +83,8 @@ impl Outlet {
 
     /// Whether agents may use it. Then it saves no files, and opens no windows and no dialogs for files.
     pub(crate) fn is_for_agents(&self) -> bool {
-        self.profile == Profile::Agents
+        let lent = || self.lent.lock().unwrap_or_else(PoisonError::into_inner);
+        self.profile == Profile::Agents || lent().contains(&self.place.page())
     }
 
     /// What CEF calls for this place.

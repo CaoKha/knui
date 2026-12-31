@@ -832,10 +832,10 @@ def click_at(pointer, x, y, button=0x110):
     settled(0.5)
 
 
-def press_last_sign(pointer):
-    """Presses the last button in the bar of a page that saves no file."""
+def press_sign(pointer, number=1):
+    """Presses a button in the bar of a page that saves no file, counted from the right."""
     left, top = page_corner()
-    click_at(pointer, left + PANEL - 1 - 2 * GAP - 18, top - BAR // 2)
+    click_at(pointer, left + PANEL - 1 - 2 * GAP + 10 - 28 * number, top - BAR // 2)
 
 
 def go_to(pointer, address):
@@ -2872,6 +2872,8 @@ def main():
         return agents(pointer, site.log)
     if SCENARIO == "mcp":
         return mcp(pointer, site.log)
+    if SCENARIO == "lend":
+        return lend(pointer, site.log)
     if SCENARIO == "windows":
         return windows(pointer)
     if SCENARIO == "ads":
@@ -3065,7 +3067,7 @@ def ads(pointer, site):
     check("what is no ad loads, and a harmless file in place of one that the page needs", "harmless loaded" in said and "replaced loaded" in said)
     check("the first page hides what the rules say, before its own scripts run, and so does a frame without scripts or address", blocks(said))
 
-    press_shield = lambda: press_last_sign(pointer)
+    press_shield = lambda: press_sign(pointer)
 
     def popup():
         """What becomes of a popup that the page opens at a click."""
@@ -3135,14 +3137,14 @@ def look(pointer, site):
     time.sleep(1)
     screenshot("light")
     check("a page is light at first", documents("one") == [[LIGHT]])
-    press_last_sign(pointer)
+    press_sign(pointer, 2)
     seen = soon(lambda: documents("one"), [[LIGHT, DARK]])
     screenshot("dark")
     check(f"a press makes it dark without loading it again: {seen}", seen == [[LIGHT, DARK]])
-    press_last_sign(pointer)
+    press_sign(pointer, 2)
     seen = soon(lambda: documents("one"), [[LIGHT, DARK, LIGHT]])
     check(f"and the next one light again: {seen}", seen == [[LIGHT, DARK, LIGHT]])
-    press_last_sign(pointer)
+    press_sign(pointer, 2)
     soon(lambda: documents("one")[-1][-1], DARK)
     check("it stays dark after a reload", loads("one", reload) == DARK)
     check("and on another site", loads("one", lambda: go_to(pointer, f"localhost:{PORT}/look/one")) == DARK)
@@ -3214,7 +3216,7 @@ def look(pointer, site):
 
     kill_pages()
     time.sleep(1)
-    press_last_sign(pointer)
+    press_sign(pointer, 2)
     begin, before = time.monotonic(), len(documents("one"))
     reload()
     wait_for("one again", lambda: len(documents("one")) > before)
@@ -3222,7 +3224,7 @@ def look(pointer, site):
     check(f"one that crashed loads again at once: {took:.2f} s", took < 0.8)
     titled("one")
     check("and can be switched", soon(lambda: documents("one")[-1][-1], LIGHT) == LIGHT)
-    press_last_sign(pointer)
+    press_sign(pointer, 2)
     soon(lambda: documents("one")[-1][-1], DARK)
     kill_pages()
     time.sleep(1)
@@ -3363,6 +3365,11 @@ class Agent:
         wait_for(f"text of page {page}", lambda: (seen := read())[0] and (not least or least in seen[1]), 10)
         return read()[1]
 
+    def refused(self, page, *words):
+        """It can't read a page, and hears why but not where that is."""
+        ok, why = self.use("read", page=page)
+        check(f"page {page} can't be read: {why}", not ok and all(word in why for word in words) and "localhost" not in why)
+
     def leave(self):
         self.process.stdin.close()
         self.process.wait(5)
@@ -3386,15 +3393,11 @@ def mcp(pointer, site):
     answer = lambda aside: click_at(pointer, right_side() - aside, page_corner()[1] + 18)
     allow, refuse = lambda: answer(110), lambda: answer(30)
 
-    def refused(page, *words, agent=agent):
-        ok, why = agent.use("read", page=page)
-        check(f"page {page} can't be read: {why}", not ok and all(word in why for word in words) and "localhost" not in why)
-
     for url in ("file:///etc/passwd", "javascript:alert(1)", "about:blank", "example.com"):
         ok, why = agent.use("open", url=url)
         check(f"{url} doesn't open", not ok and "http://" in why)
     first = agent.open(f"{SITE}/")
-    refused(first, "hasn't answered")
+    agent.refused(first, "hasn't answered")
     ok, why = agent.use("open", url=f"http://localhost:{PORT}/")
     check("nor does anything else before the user answers", not ok and "hasn't answered" in why)
     settled(1)
@@ -3413,13 +3416,13 @@ def mcp(pointer, site):
     second = agent.open(f"{SITE}/elsewhere")
     wait_for("other site", lambda: said("loaded elsewhere"), 5)
     settled(0.5)
-    refused(second, "another site")
-    refused(second, "hasn't answered")
+    agent.refused(second, "another site")
+    agent.refused(second, "hasn't answered")
     check("nor where it is", "elsewhere" not in agent.use("list")[1] and "localhost" not in agent.use("list")[1])
     settled(1)
     screenshot("elsewhere")
     refuse()
-    refused(second, "Not now")
+    agent.refused(second, "Not now")
     ok, why = agent.use("open", url=f"http://localhost:{PORT}/")
     check("the user isn't asked twice", not ok and "Not now" in why)
     other = Agent("Other")
@@ -3466,16 +3469,16 @@ def mcp(pointer, site):
     settled(1)
     allow()
     settled(1)
-    refused(nobody, "can't be reached", agent=third)
+    third.refused(nobody, "can't be reached")
     third.leave()
 
     click_at(pointer, *(place + 100 for place in pane_corner()))
     hangs = agent.open(f"{SITE}/hang")
     settled(1.5)
-    refused(hangs, "didn't answer")
+    agent.refused(hangs, "didn't answer")
     engine = engine_process()
     threading.Timer(1, os.kill, (engine, signal.SIGKILL)).start()
-    refused(hangs, "engine stopped")
+    agent.refused(hangs, "engine stopped")
     wait_for("another engine", engine_process, 10)
 
     pointer.key(CTRL, SHIFT, ord("b"))
@@ -3486,14 +3489,14 @@ def mcp(pointer, site):
     settled(0.5)
     own = views()
     number = next(page["id"] for page in own if page["url"].endswith("/page/mine"))
-    refused(number, "no such page")
+    agent.refused(number, "no such page")
     ok, pages = agent.use("list")
     print(pages)
     check("a page of the user isn't for agents", f"{SITE}/browse" in pages and "mine" not in pages and "may not use: 3" in pages)
     behind = agent.open(f"{SITE}/page/behind")
     pointer.type("a")
     wait_for("letter", lambda: said("typed mine a"), 5)
-    refused(behind, "isn't open yet")
+    agent.refused(behind, "isn't open yet")
     check("a page of an agent doesn't take the place of one that has the keyboard", shell_eval("global.display.focus_window.title") == "mine")
 
     third = Agent("Third")
@@ -3519,9 +3522,126 @@ def mcp(pointer, site):
     allow()
     time.sleep(2)
     threading.Timer(1, close_window).start()
-    refused(hangs, "Knui was closed")
+    agent.refused(hangs, "Knui was closed")
     gone("quit")
     check("the engine stops in time while an agent waits", "did not stop in time" not in app.log.read_text())
+
+
+def lend(pointer, site):
+    """The user lends agents a page of their own, for the site that it is at."""
+    said = lambda line: site.read_text().splitlines().count(line)
+    saved = pathlib.Path(os.environ["HOME"]) / "Downloads"
+    shutil.rmtree(saved, ignore_errors=True)
+    portal = Portal()
+    saves = lambda: saved.exists() and any(saved.iterdir())
+    agent = Agent("Tester")
+    # GNOME makes the virtual keyboard at the first key, which the app then can't see: press Shift.
+    pointer.key(SHIFT)
+    app = open_app(f"{SITE}/page/mine", "mine")
+    left, top = page_corner()
+    pointer.move(left, top)
+    time.sleep(1)
+    number = layout()["spaces"][0]["panel"]["views"][0]["Page"]["id"]
+    robot = lambda: press_sign(pointer)
+    allow = right_side() - 110, top + 30
+
+    def visit(path, title):
+        go_to(pointer, f"{SITE}/{path}")
+        titled(title)
+        # A press just after a page came to another site doesn't count.
+        time.sleep(0.7)
+
+    def ends(act, within):
+        """Whether an agent that reads a page that hangs hears soon after an act that it may not."""
+        heard = []
+        asks = threading.Thread(target=lambda: heard.append((*agent.use("read", page=number), time.monotonic())))
+        asks.start()
+        time.sleep(1)
+        act()
+        begin = time.monotonic()
+        asks.join(20)
+        ok, why, at = heard[0]
+        return not ok and "any more" in why and at < begin + within
+
+    robot()
+    settled(1)
+    screenshot("lend")
+    agent.refused(number, "no such page")
+    robot()
+    pointer.click()
+    pointer.move(*allow)
+    pointer.click()
+    time.sleep(1)
+    pointer.type(" ")
+    settled(0.5)
+    agent.refused(number, "no such page")
+    check("an answer that comes too soon allows nothing, nor does the next space", soon(lambda: said("typed mine  "), 1) == 1)
+    click_at(pointer, *allow)
+    check("the user can lend a page of their own", "page \"mine\"" in agent.read(number))
+    ok, pages = agent.use("list")
+    check(f"which the list says: {pages}", ok and f"{SITE}/page/mine (the user's own" in pages)
+    other = Agent("Other")
+    check("to all agents", other.use("read", page=number)[0])
+    other.leave()
+    screenshot("lent")
+    pointer.type("b")
+    wait_for("letter", lambda: said("typed mine  b"), 5)
+    check("and the keyboard is back in the page", True)
+
+    go_to(pointer, f"{SITE}/file")
+    wait_for("download", lambda: said("file asked for"), 5)
+    settled(1)
+    check("then it saves no files", not saves())
+    visit("browse", "browse")
+    count = lambda: int(shell_eval("global.get_window_actors().length"))
+    before = count()
+    for row in (0, 3):
+        click_at(pointer, left + 100, top + 40 + 60 * row)
+        time.sleep(1)
+    check("and opens no windows and no dialogs for files", count() == before and not portal.asked)
+
+    go_to(pointer, f"{SITE}/elsewhere")
+    wait_for("other site", lambda: said("loaded elsewhere"), 5)
+    settled(0.5)
+    agent.refused(number, "no such page")
+    visit("page/mine", "mine")
+    agent.refused(number, "no such page")
+    check("a page that went to another site is the user's again, also when it is back", True)
+    robot()
+    check("the user is told once what it means", agent.use("read", page=number)[0])
+    pointer.click()
+    pointer.click()
+    settled(1)
+    agent.refused(number, "no such page")
+    check("a double click on the robot only takes the page back", True)
+
+    time.sleep(0.5)
+    robot()
+    visit("hang", "Hang")
+    check("another site ends what an agent does", ends(lambda: go_to(pointer, f"{SITE}/elsewhere"), 3))
+    wait_for("other site", lambda: said("loaded elsewhere") == 2, 5)
+    pointer.click()
+    settled(1)
+    agent.refused(number, "no such page")
+    check("a press that comes just after doesn't lend the page there", shell_eval("global.display.focus_window.title") == "elsewhere")
+
+    visit("page/mine", "mine")
+    robot()
+    visit("hang", "Hang")
+    check("another press ends it at once", ends(pointer.click, 0.2))
+    agent.refused(number, "no such page")
+    time.sleep(0.5)
+    robot()
+    check("the page is lent again", f"{SITE}/hang" in agent.use("list")[1])
+    os.kill(engine_process(), signal.SIGKILL)
+    time.sleep(1)
+    wait_for("another engine", engine_process, 10)
+    visit("page/mine", "mine")
+    agent.refused(number, "no such page")
+    check("another engine lends nothing", True)
+    go_to(pointer, f"{SITE}/file")
+    check("and the page saves files again", soon(saves, True))
+    kill(app)
 
 
 def login(pointer, site):

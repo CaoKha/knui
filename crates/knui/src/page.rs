@@ -3,10 +3,10 @@
 use std::net::Ipv4Addr;
 
 use knui_core::PaneId;
-use knui_wire::{Answer, Progress, Question, Scheme, Use};
-use rune::{El, TextEdit, Tx, col, row, text, text_input};
+use knui_wire::{Answer, Profile, Progress, Question, Scheme, Site, Use};
+use rune::{Color, El, TextEdit, Tx, col, row, text, text_input};
 
-use crate::agents::SessionId;
+use crate::agents::Asker;
 use crate::icons;
 use crate::look::{Look, SAID, SMALL};
 use crate::shell::{self, Part, State};
@@ -87,6 +87,23 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
         };
         sign(icon, label, true, State::toggle_ads)
     });
+    let can_be_lent = page.profile == Profile::User && Site::of(&page.url).is_some();
+    let agents = can_be_lent.then(|| {
+        let (icon, label, fill) = if s.agents.is_lent(pane) {
+            (
+                &icons::BOT,
+                "Stop agents from using this page",
+                s.look().on(),
+            )
+        } else {
+            (
+                &icons::BOT_OFF,
+                "Let agents use this page",
+                Color::TRANSPARENT,
+            )
+        };
+        sign(icon, label, page.is_open(), State::toggle_lent).fill(fill)
+    });
     let bar = row()
         .w_full()
         .h(BAR)
@@ -111,6 +128,7 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
             None => address_text(s.look(), pane, &page.url),
         })
         .children(scheme)
+        .children(agents)
         .children(ads)
         .children(
             page.download()
@@ -118,8 +136,8 @@ pub(crate) fn head(s: &State, pane: PaneId, page: &Page) -> El {
         );
     let asked = page.question().map(|asked| question(s.look(), pane, asked));
     let asked = asked.or_else(|| {
-        let (session, said) = s.agents.question(pane)?;
-        Some(agent_question(s.look(), session, said))
+        let (asker, said) = s.agents.question(pane)?;
+        Some(agent_question(s.look(), asker, said))
     });
     col().w_full().child(bar).children(asked)
 }
@@ -226,10 +244,9 @@ fn left(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
-/// What an agent asks about the page. The keyboard stays where it is, so that nobody agrees by accident.
-fn agent_question(look: &Look, session: SessionId, said: String) -> El {
-    let answer =
-        move |allows| move |s: &mut State, tx: &mut Tx| s.answer_agent(session, allows, tx);
+/// What decides whether agents may use the page. The keyboard stays where it is, so that nobody agrees by accident.
+fn agent_question(look: &Look, asker: Asker, said: String) -> El {
+    let answer = move |allows| move |s: &mut State, tx: &mut Tx| s.answer_agent(asker, allows, tx);
     // All of it, as the end of a long host is what tells whose it is.
     line(look, text(said).wrap_anywhere())
         .child(way(look, "Allow", answer(true)))

@@ -13,6 +13,8 @@ macro_rules! icons {
 icons! {
     ACTIVITY "activity"
     BACK "back"
+    BOT "bot"
+    BOT_OFF "bot-off"
     CARGO "cargo"
     CHANGES "changes"
     CHECK "check"
