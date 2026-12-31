@@ -107,12 +107,22 @@ impl Outlet {
     }
 }
 
-/// The profile that pages use, without what `requests` blocks.
+/// The user's profile, without what `requests` blocks.
 pub(crate) fn profile(requests: Arc<Requests>) -> Option<RequestContext> {
     request_context_cef_create_context_shared(
         request_context_get_global_context().as_mut(),
         Some(&mut ProfileRequests::new(requests)),
     )
+}
+
+/// The profile of the pages for agents, which it keeps in `folder`.
+pub(crate) fn agents_profile(folder: &str, requests: Arc<Requests>) -> Option<RequestContext> {
+    let settings = RequestContextSettings {
+        cache_path: folder.into(),
+        persist_session_cookies: 1,
+        ..RequestContextSettings::default()
+    };
+    request_context_create_context(Some(&settings), Some(&mut ProfileRequests::new(requests)))
 }
 
 /// Asks a page whether it responds, which [`Input::Responds`] then reports. The developer tools can't tell, as they

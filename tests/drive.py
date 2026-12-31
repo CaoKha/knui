@@ -2868,6 +2868,8 @@ def main():
         return everything(pointer, site.log, int(sys.argv[2]) if len(sys.argv) > 2 else 7200)
     if SCENARIO == "login":
         return login(pointer, site.log)
+    if SCENARIO == "agents":
+        return agents(pointer, site.log)
     if SCENARIO == "windows":
         return windows(pointer)
     if SCENARIO == "ads":
@@ -3234,6 +3236,95 @@ def look(pointer, site):
     gone("kill -9")
 
 
+def log_in(pointer, said):
+    """Logs in on the page that shows."""
+    left, top = page_corner()
+    # GNOME makes the virtual mouse at the first move, and loses a click that follows too soon.
+    pointer.move(left + 600, top + 300)
+    time.sleep(1)
+
+    def click(x, y):
+        pointer.move(left + x, top + y - 1)
+        pointer.move(left + x, top + y)
+        time.sleep(0.2)
+        pointer.click()
+        time.sleep(0.3)
+    # The password first: Chromium offers names it remembers over that field.
+    for y, text in ((120, "test-only"), (60, "tester")):
+        click(190, y)
+        pointer.type(text)
+    screenshot("typed")
+    logins, homes = said("login: ok"), said("home: logged in")
+    click(190, 180)
+    wait_for("page after login", lambda: said("login: ok") > logins and said("home: logged in") > homes, 10)
+
+
+def agents(pointer, site):
+    """The pages for coding agents have logins of their own."""
+    def said(line):
+        return site.read_text().splitlines().count(line)
+
+    def end(app):
+        """Ends the app and its server, so that the layout can be changed."""
+        kill(app)
+        for pid, _ in test_processes("knui-server"):
+            os.kill(pid, signal.SIGKILL)
+        gone("kill -9")
+
+    # GNOME makes the virtual keyboard at the first key, which the app then can't see: press Shift.
+    pointer.key(SHIFT)
+    time.sleep(0.5)
+    # Chromium then only finds the folders of its profiles once they are there.
+    data = pathlib.Path(os.environ["XDG_DATA_HOME"])
+    link = data.with_name("link")
+    link.unlink(missing_ok=True)
+    link.symlink_to(data)
+    os.environ["XDG_DATA_HOME"] = str(link)
+
+    NEXT, PREVIOUS = 0xFF56, 0xFF55
+    app = open_app(f"{SITE}/", "Login")
+    log_in(pointer, said)
+    titled("Home")
+    end(app)
+
+    saved = layout()
+    page = saved["spaces"][0]["panel"]["views"][0]["Page"]
+    file = pathlib.Path(os.environ["XDG_STATE_HOME"], "knui/layout.json")
+    page["agents"] = True
+    file.write_text(json.dumps(saved))
+    app = start("app", str(APP))
+    titled("Login", 20)
+    check("a page for agents doesn't have the logins of the user", True)
+    end(app)
+
+    # Another address, where the user isn't logged in.
+    url = f"http://localhost:{PORT}/"
+    page["url"] = url
+    file.write_text(json.dumps(saved))
+    app = start("app", str(APP))
+    titled("Login", 20)
+    log_in(pointer, said)
+    titled("Home")
+    kill(app)
+    app = start("app", str(APP))
+    titled("Home", 20)
+    check("and keeps its own after a restart", True)
+    kill(app)
+    app = open_app(url, "Login")
+    pages = lambda: [view["Page"]["agents"] for view in layout()["spaces"][0]["panel"]["views"]]
+    check("the user gets a page of their own at the same address, without the login", soon(pages, [True, False]) == [True, False])
+    pointer.key(CTRL, PREVIOUS)
+    titled("Home")
+    os.kill(engine_process(), signal.SIGKILL)
+    end(app)
+    app = start("app", str(APP))
+    titled("Home", 20)
+    pointer.key(CTRL, NEXT)
+    titled("Login")
+    check("and both stay as they are after the engine crashed", True)
+    end(app)
+
+
 def login(pointer, site):
     """A login must outlive the app, however it ends. Each address has cookies of its own."""
     def said(line):
@@ -3245,25 +3336,8 @@ def login(pointer, site):
     for host, how in (("127.0.0.1", "kill -9"), ("localhost", "Ctrl-C")):
         url = f"http://{host}:{PORT}/"
         app = open_app(url, "Login")
-        left, top = page_corner()
-        # GNOME makes the virtual mouse at the first move, and loses a click that follows too soon.
-        pointer.move(left + 600, top + 300)
-        time.sleep(1)
-
-        def click(x, y):
-            pointer.move(left + x, top + y - 1)
-            pointer.move(left + x, top + y)
-            time.sleep(0.2)
-            pointer.click()
-            time.sleep(0.3)
-        # The password first: Chromium offers names it remembers over that field.
-        for y, text in ((120, "test-only"), (60, "tester")):
-            click(190, y)
-            pointer.type(text)
-        screenshot("typed")
-        logins, homes = said("login: ok"), said("home: logged in")
-        click(190, 180)
-        wait_for("page after login", lambda: said("login: ok") > logins and said("home: logged in") > homes, 10)
+        homes = said("home: logged in")
+        log_in(pointer, said)
         check("typing, clicks and login", True)
         begin = time.time()
         if how == "Ctrl-C":

@@ -27,6 +27,15 @@ pub struct PageId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParentWindow(pub u32);
 
+/// Whose logins and other data of sites a page uses.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Profile {
+    #[default]
+    User,
+    /// Shared by the pages that are for coding agents.
+    Agents,
+}
+
 /// A file that a page saves. The engine picks the number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DownloadId(pub u32);
@@ -57,6 +66,9 @@ pub enum Command {
         page: PageId,
         parent: ParentWindow,
         url: String,
+        /// The app doesn't say it if it is older, as when the package is updated while it runs.
+        #[serde(default)]
+        profile: Profile,
     },
     Show(PageId),
     /// The page stops drawing.
@@ -212,6 +224,16 @@ mod tests {
         }
         drop(to);
         assert!(titles.next().is_none());
+    }
+
+    #[test]
+    fn a_page_that_an_older_app_opens_is_the_users() {
+        let open = &b"{\"Open\":{\"page\":1,\"parent\":2,\"url\":\"\"}}\n"[..];
+        let open = receive::<Command>(open).next().unwrap().unwrap();
+        let Command::Open { profile, .. } = open else {
+            panic!("another command");
+        };
+        assert_eq!(profile, Profile::User);
     }
 
     #[test]
