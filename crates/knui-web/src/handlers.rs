@@ -144,23 +144,24 @@ pub(crate) fn ask(page: &Frame) {
     );
 }
 
-/// Starts opening a page, which [`Input::Created`] then reports.
+/// Starts opening a page, which [`Input::Created`] then reports. The page is laid out at once for its size,
+/// which is in points.
 pub(crate) fn open(
     parent: ParentWindow,
+    (width, height): (i32, i32),
     url: &str,
     outlet: Outlet,
     profile: &mut RequestContext,
 ) -> bool {
-    // The app resizes the page to its window as soon as it is in there.
-    let first_size = Rect {
+    let bounds = Rect {
         x: 0,
         y: 0,
-        width: 1,
-        height: 1,
+        width,
+        height,
     };
     let window = WindowInfo {
         runtime_style: RuntimeStyle::ALLOY,
-        ..WindowInfo::default().set_as_child(parent.0.into(), &first_size)
+        ..WindowInfo::default().set_as_child(parent.0.into(), &bounds)
     };
     let settings = BrowserSettings::default();
     browser_host_create_browser(

@@ -10,6 +10,9 @@
 <main></main>
 <script>
   fetch("/log/" + encodeURIComponent("scale " + devicePixelRatio));
+  const size = () => fetch("/log/" + encodeURIComponent(`size ${innerWidth} ${innerHeight}`));
+  size();
+  addEventListener("resize", size);
   // Long, mixed content that stays still by itself: every new frame comes from input.
   const words = "agents terminals panes browser frames scroll input render layout engine window".split(" ");
   document.querySelector("main").innerHTML = Array.from({ length: 3000 }, (_, i) =>

@@ -164,6 +164,12 @@ impl Display {
         Ok(())
     }
 
+    /// How wide and high a window is, in pixels.
+    pub(crate) fn size(&self, window: Window) -> anyhow::Result<(u16, u16)> {
+        let size = self.wheel.connection.get_geometry(window)?.reply()?;
+        Ok((size.width, size.height))
+    }
+
     /// The windows of the app that a page's window is in.
     pub(crate) fn around(&self, window: Window) -> anyhow::Result<Around> {
         let connection = &self.wheel.connection;
