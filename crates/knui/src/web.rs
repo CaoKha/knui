@@ -9,8 +9,8 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use knui_wire::{
-    Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, ParentWindow, Pick, Profile,
-    Progress, Question, QuestionId, Scheme, Shortcut,
+    Act, Answer, Command, DownloadId, Event, Failure, FileKind, MenuLine, PageId, ParentWindow,
+    Pick, Profile, Progress, Question, QuestionId, Scheme, Shortcut, Site,
 };
 use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, TextEdit, Waker};
@@ -138,6 +138,11 @@ pub(crate) enum Change {
         url: String,
     },
     Opened,
+    /// What came of [`Web::act`].
+    Did {
+        page: PageId,
+        did: Result<String, Failure>,
+    },
     /// It is gone, perhaps because it closed itself.
     Closed(PageId),
     /// Its process died, and only a user brings it back.
@@ -221,6 +226,11 @@ impl Page {
             Told::Open { scheme, .. } => scheme,
             Told::Nothing | Told::Opening | Told::Closing => None,
         })
+    }
+
+    /// Whether the engine has it.
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self.engine, Told::Open { .. })
     }
 
     /// The question to show.
@@ -508,6 +518,12 @@ impl Web {
         }
     }
 
+    /// Does something with an open page for an agent, if it is at this site. [`Change::Did`] or
+    /// [`Change::EngineEnded`] follows.
+    pub(crate) fn act(&mut self, page: PageId, site: Site, act: Act) {
+        self.tell(Command::Act { page, site, act });
+    }
+
     pub(crate) fn stop(&mut self, page: PageId) {
         self.tell(Command::Stop(page));
     }
@@ -748,6 +764,7 @@ impl Web {
             Event::Pressed(page) => Some(Change::Pressed(page)),
             Event::TabbedOut { page, backward } => Some(Change::TabbedOut { page, backward }),
             Event::Shortcut(shortcut) => Some(Change::Shortcut(shortcut)),
+            Event::Did { page, did } => Some(Change::Did { page, did }),
             Event::Crashed(id) => {
                 self.pages.get_mut(&id)?.crashed = true;
                 Some(Change::Crashed)

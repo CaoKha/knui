@@ -1,6 +1,7 @@
 //! What the app and its web engine process say to each other: JSON values, commands on the engine's
-//! standard input and events on its standard output.
+//! standard input and events on its standard output. [`Request`]s for the app come from `knui-mcp`.
 
+mod agent;
 mod question;
 mod shortcut;
 
@@ -9,6 +10,7 @@ use std::io::{self, BufReader, Read, Write};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub use agent::{Act, Ask, Failure, Reply, Request, Site};
 pub use question::{Answer, FileKind, MenuLine, Pick, Question, QuestionId, Use};
 pub use shortcut::{Key, Keys, Shortcut};
 
@@ -59,7 +61,7 @@ pub enum Scheme {
 }
 
 /// From the app to the engine. The engine quits when its standard input ends. Until a page is
-/// [`Event::Opened`], it ignores every other command for it.
+/// [`Event::Opened`], it ignores every other command for it but [`Command::Act`].
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     Open {
@@ -99,6 +101,12 @@ pub enum Command {
         answer: Answer,
     },
     CancelDownload(DownloadId),
+    /// Does something for an agent, if the page is at this site. Always gets one [`Event::Did`].
+    Act {
+        page: PageId,
+        site: Site,
+        act: Act,
+    },
     /// The page's window must stay until the page is [`Event::Closed`].
     Close(PageId),
 }
@@ -179,6 +187,10 @@ pub enum Event {
         backward: bool,
     },
     Shortcut(Shortcut),
+    Did {
+        page: PageId,
+        did: Result<String, Failure>,
+    },
     /// The page's process died.
     Crashed(PageId),
     Closed(PageId),

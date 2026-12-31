@@ -1,0 +1,15 @@
+[package]
+name = "knui-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+knui-core.workspace = true
+knui-wire.workspace = true
+rmcp = { version = "3", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }

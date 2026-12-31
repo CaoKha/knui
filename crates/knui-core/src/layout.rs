@@ -696,6 +696,25 @@ impl Layout {
         Some(id)
     }
 
+    /// Opens a page for coding agents in the panel of the shown space. The keyboard stays where it is, so the
+    /// page only shows if no other one has it.
+    pub fn open_page_for_agents(&mut self, url: String) -> Option<PaneId> {
+        let id = self.new_id();
+        let panel = &mut self.spaces.get_mut(self.shown)?.panel;
+        let page = View::Page(Page {
+            id,
+            url,
+            agents: true,
+        });
+        if panel.focused && panel.shown_page().is_some() {
+            panel.views.push(page);
+        } else {
+            panel.open(None, page);
+            panel.focused = false;
+        }
+        Some(id)
+    }
+
     /// Shows a view of a panel. Opens a list that is not there.
     pub fn show(&mut self, id: ViewId) {
         let view = match id {
@@ -980,6 +999,24 @@ mod tests {
         assert_eq!(name(&layout).as_deref(), Some("tests"));
         layout.name_tab(beside, " ");
         assert_eq!(name(&layout), None);
+    }
+
+    #[test]
+    fn a_page_for_agents_leaves_the_keyboard_where_it_is() {
+        let mut layout = Layout::default();
+        assert_eq!(layout.open_page_for_agents("a".into()), None);
+        let terminal = layout.open_space("a".into(), "/a".into(), shell());
+        let shown = |layout: &Layout| {
+            let space = layout.shown_space().unwrap();
+            (space.panel().shown_page().unwrap().id, space.focused())
+        };
+        let first = layout.open_page_for_agents("a".into()).unwrap();
+        assert_eq!(shown(&layout), (first, terminal));
+        let mine = layout.open_page("b".into()).unwrap();
+        let second = layout.open_page_for_agents("c".into()).unwrap();
+        assert_eq!(shown(&layout), (mine, mine));
+        assert!(layout.page(second).unwrap().agents);
+        assert_eq!(reopened(&layout), layout);
     }
 
     #[test]

@@ -41,12 +41,12 @@ cp -R "$CEF_OFFICIAL/." "$app"
 rm -r "$app"/{CMakeLists.txt,archive.json,cmake,include,libcef_dll}
 mv "$app/CREDITS.html" "$doc/chromium-credits.html"
 mv "$app/LICENSE.txt" "$doc/cef-license.txt"
-install -t "$app" target/release/{knui,knui-server,knui-web} scripts/adblock.sh
+install -t "$app" target/release/{knui,knui-mcp,knui-server,knui-web} scripts/adblock.sh
 install -m 644 -t "$app" scripts/adblock.py
 scripts/ublock.sh "$app"
 mv "$app/resources-license.txt" "$doc/ublock-license.txt"
-strip --strip-unneeded "$app"/{knui,knui-server,knui-web,*.so*}
-ln -s /opt/knui/knui /opt/knui/knui-server "$root/usr/bin"
+strip --strip-unneeded "$app"/{knui,knui-mcp,knui-server,knui-web,*.so*}
+ln -s /opt/knui/{knui,knui-mcp,knui-server} "$root/usr/bin"
 
 install -Dm 644 packaging/apparmor/knui "$root/etc/apparmor.d/knui"
 install -Dm 644 packaging/apport/knui "$root/etc/apport/report-ignore/knui"
@@ -64,7 +64,7 @@ install -m 644 "$rune/THIRD_PARTY_NOTICES.md" "$doc/rune.md"
 source=$K/target/shlibdeps
 mkdir -p "$source/debian"
 printf 'Source: knui\n\nPackage: knui\nArchitecture: amd64\n' > "$source/debian/control"
-linked=$(cd "$source" && dpkg-shlibdeps -O --ignore-missing-info -l"$app" "$app"/{knui,knui-server,knui-web,libcef.so})
+linked=$(cd "$source" && dpkg-shlibdeps -O --ignore-missing-info -l"$app" "$app"/{knui,knui-mcp,knui-server,knui-web,libcef.so})
 # And what they load by name.
 loaded="libegl1, libfontconfig1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0"
 cat > "$root/DEBIAN/control" <<END

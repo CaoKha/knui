@@ -2870,6 +2870,8 @@ def main():
         return login(pointer, site.log)
     if SCENARIO == "agents":
         return agents(pointer, site.log)
+    if SCENARIO == "mcp":
+        return mcp(pointer, site.log)
     if SCENARIO == "windows":
         return windows(pointer)
     if SCENARIO == "ads":
@@ -3323,6 +3325,203 @@ def agents(pointer, site):
     titled("Login")
     check("and both stay as they are after the engine crashed", True)
     end(app)
+
+
+class Agent:
+    """A coding agent with Knui's MCP server."""
+
+    def __init__(self, name):
+        self.process = subprocess.Popen([APP.with_name("knui-mcp")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        children.append(self.process)
+        self.asked = 0
+        self.call("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": name, "version": "1"})
+        self.send(method="notifications/initialized")
+
+    def send(self, **message):
+        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        self.process.stdin.flush()
+
+    def call(self, method, **params):
+        self.asked += 1
+        self.send(id=self.asked, method=method, params=params)
+        return json.loads(self.process.stdout.readline())["result"]
+
+    def use(self, tool, **arguments):
+        """What a tool says, and whether it did what it was asked."""
+        said = self.call("tools/call", name=tool, arguments=arguments)
+        return not said.get("isError"), said["content"][0]["text"]
+
+    def open(self, url):
+        """The number of the page that it opens."""
+        ok, said = self.use("open", url=url)
+        check(f"an agent opens a page: {said}", ok)
+        return int(said.split()[1])
+
+    def read(self, page, least=None):
+        """Reads a page once it is there, or a text is."""
+        read = lambda: self.use("read", page=page)
+        wait_for(f"text of page {page}", lambda: (seen := read())[0] and (not least or least in seen[1]), 10)
+        return read()[1]
+
+    def leave(self):
+        self.process.stdin.close()
+        self.process.wait(5)
+
+
+def mcp(pointer, site):
+    """Coding agents open and read pages, as far as the user allows it."""
+    said = lambda line: site.read_text().splitlines().count(line)
+    saved = pathlib.Path(os.environ["HOME"]) / "Downloads"
+    shutil.rmtree(saved, ignore_errors=True)
+    portal = Portal()
+    agent = Agent("Tester")
+    tools = [tool["name"] for tool in agent.call("tools/list")["tools"]]
+    check(f"an agent finds the tools: {tools}", sorted(tools) == ["list", "open", "read"])
+    ok, why = agent.use("list")
+    check(f"with the window closed it hears so: {why}", not ok and "window is closed" in why)
+
+    mine = new_folder("mine")
+    app = terminal(pointer, mine)
+    views = lambda: [view.get("Page") for view in layout()["spaces"][0]["panel"]["views"]]
+    answer = lambda aside: click_at(pointer, right_side() - aside, page_corner()[1] + 18)
+    allow, refuse = lambda: answer(110), lambda: answer(30)
+
+    def refused(page, *words, agent=agent):
+        ok, why = agent.use("read", page=page)
+        check(f"page {page} can't be read: {why}", not ok and all(word in why for word in words) and "localhost" not in why)
+
+    for url in ("file:///etc/passwd", "javascript:alert(1)", "about:blank", "example.com"):
+        ok, why = agent.use("open", url=url)
+        check(f"{url} doesn't open", not ok and "http://" in why)
+    first = agent.open(f"{SITE}/")
+    refused(first, "hasn't answered")
+    ok, why = agent.use("open", url=f"http://localhost:{PORT}/")
+    check("nor does anything else before the user answers", not ok and "hasn't answered" in why)
+    settled(1)
+    here = says(pointer, mine, "pwd").strip()
+    check("the keyboard is still in the shell", here == str(mine))
+    screenshot("question")
+    check("nothing loads before the user allows it", said("home: logged out") == 0 and [page["url"] for page in views()] == ["about:blank"])
+    pointer.move(right_side() - 110, page_corner()[1] + 17)
+    allow()
+    text = agent.read(first, "Log in")
+    print(text)
+    check("then the agent reads the page", 'button "Log in"' in text and text.count("textbox") == 2 and text.index("data") < text.index('page "Login"') and f"{SITE}/" in text and "data" in text)
+    here = says(pointer, mine, "pwd").strip()
+    check("and the keyboard is back in the shell", here == str(mine))
+
+    second = agent.open(f"{SITE}/elsewhere")
+    wait_for("other site", lambda: said("loaded elsewhere"), 5)
+    settled(0.5)
+    refused(second, "another site")
+    refused(second, "hasn't answered")
+    check("nor where it is", "elsewhere" not in agent.use("list")[1] and "localhost" not in agent.use("list")[1])
+    settled(1)
+    screenshot("elsewhere")
+    refuse()
+    refused(second, "Not now")
+    ok, why = agent.use("open", url=f"http://localhost:{PORT}/")
+    check("the user isn't asked twice", not ok and "Not now" in why)
+    other = Agent("Other")
+    ok, why = other.use("read", page=first)
+    check("another agent has to be allowed itself", not ok and f"{SITE}/" not in other.use("list")[1])
+    other.leave()
+
+    agent.open(f"{SITE}/file")
+    wait_for("download", lambda: said("file asked for"), 5)
+    settled(1)
+    check("a page of an agent saves no files", not saved.exists() or not any(saved.iterdir()))
+    agent.read(agent.open(f"{SITE}/browse"), "Sign in")
+    left, top = page_corner()
+    count = lambda: int(shell_eval("global.get_window_actors().length"))
+    before = count()
+    for row in (0, 3):
+        click_at(pointer, left + 100, top + 40 + 60 * row)
+        time.sleep(1)
+    check("and opens no windows and no dialogs for files", count() == before and not portal.asked)
+
+    third = Agent("Third")
+    click_at(pointer, *(place + 100 for place in pane_corner()))
+    waits = third.open(f"http://localhost:{PORT}/")
+    settled(0.5)
+    click_at(pointer, left + 100, top + 300)
+    pointer.key(CTRL, SHIFT, ord("w"))
+    is_there = lambda number: number in [page["id"] for page in views()]
+    wait_for("closed page", lambda: not is_there(waits), 5)
+    ok, why = third.use("open", url=f"http://localhost:{PORT}/")
+    check("to close the page of a question is a no", not ok and "Not now" in why)
+    third.open(f"http://127.0.0.1:{PORT + 1}/")
+    settled(0.5)
+    screenshot("behind")
+    third.leave()
+    third = Agent("Third")
+    click_at(pointer, *(place + 100 for place in pane_corner()))
+    long = "accounts.example.com.oauth.signin.v2.identifier.and-much-more-of-this-name.localhost"
+    third.open(f"http://{long}:{PORT}/")
+    settled(0.5)
+    screenshot("long")
+    third.leave()
+    third = Agent("Third")
+    nobody = third.open(f"http://127.0.0.1:{PORT + 1}/")
+    settled(1)
+    allow()
+    settled(1)
+    refused(nobody, "can't be reached", agent=third)
+    third.leave()
+
+    click_at(pointer, *(place + 100 for place in pane_corner()))
+    hangs = agent.open(f"{SITE}/hang")
+    settled(1.5)
+    refused(hangs, "didn't answer")
+    engine = engine_process()
+    threading.Timer(1, os.kill, (engine, signal.SIGKILL)).start()
+    refused(hangs, "engine stopped")
+    wait_for("another engine", engine_process, 10)
+
+    pointer.key(CTRL, SHIFT, ord("b"))
+    settled(0.5)
+    pointer.type(f"{SITE}/page/mine")
+    pointer.key(ENTER)
+    titled("mine")
+    settled(0.5)
+    own = views()
+    number = next(page["id"] for page in own if page["url"].endswith("/page/mine"))
+    refused(number, "no such page")
+    ok, pages = agent.use("list")
+    print(pages)
+    check("a page of the user isn't for agents", f"{SITE}/browse" in pages and "mine" not in pages and "may not use: 3" in pages)
+    behind = agent.open(f"{SITE}/page/behind")
+    pointer.type("a")
+    wait_for("letter", lambda: said("typed mine a"), 5)
+    refused(behind, "isn't open yet")
+    check("a page of an agent doesn't take the place of one that has the keyboard", shell_eval("global.display.focus_window.title") == "mine")
+
+    third = Agent("Third")
+    waits = third.open(f"http://localhost:{PORT}/log/early")
+    third.leave()
+    check("a question goes with its agent", soon(lambda: is_there(waits), False) is False)
+    third = Agent("Third")
+    waits = third.open(f"http://localhost:{PORT}/log/early")
+    wait_for("saved page", lambda: is_there(waits), 5)
+    kill(app)
+    app = start("app", str(APP))
+    wait_for("window", lambda: shell_eval("global.display.focus_window?.title"), 20)
+    agent.use("list")
+    ok, pages = agent.use("list")
+    check(f"after a restart nothing is allowed: {pages}", ok and "no page that you may use" in pages)
+    pointer.key(CTRL, 0xFF56)
+    settled(2)
+    check("and what the user hadn't allowed didn't load", said("early") == 0)
+
+    click_at(pointer, *(place + 100 for place in pane_corner()))
+    hangs = agent.open(f"{SITE}/hang")
+    settled(1)
+    allow()
+    time.sleep(2)
+    threading.Timer(1, close_window).start()
+    refused(hangs, "Knui was closed")
+    gone("quit")
+    check("the engine stops in time while an agent waits", "did not stop in time" not in app.log.read_text())
 
 
 def login(pointer, site):

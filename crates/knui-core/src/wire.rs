@@ -264,6 +264,11 @@ pub fn socket() -> PathBuf {
     runtime().join(session()).join("server.sock")
 }
 
+/// Where the app listens for agents that use web pages.
+pub fn pages_socket() -> PathBuf {
+    runtime().join(session()).join("pages.sock")
+}
+
 /// The one that runs holds it, and writes there which build it is.
 pub(crate) fn lock() -> PathBuf {
     socket().with_file_name("server.lock")

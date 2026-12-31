@@ -72,7 +72,7 @@ knui-server kill abc-7
 scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
 . scripts/env.sh && scripts/gently.sh cargo build --release
 target/release/knui
-tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, scripts, usage, worktrees, removal, panel, changes, browse, look, agents, soak <seconds>
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, scripts, usage, worktrees, removal, panel, changes, browse, look, agents, mcp, soak <seconds>
 tests/run.sh agent                                  # a real Claude Code session, with your login
 tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own
@@ -110,7 +110,8 @@ git tag v0.0.1 && git push origin v0.0.1
 - `crates/knui-core`: spaces, tabs, splits, panels and terminals, without any window. Its program `knui-server` runs the terminals as a service of systemd, so they outlive the app and a crash or an update of the server. Its other commands are for scripts.
 - `crates/knui-terminal`: a terminal without a window: what programs write in, the cells of the screen out.
 - `crates/knui-web`: the web engine, a process of its own that puts Chromium's windows inside the app's.
-- `crates/knui-wire`: what the two say to each other.
+- `crates/knui-mcp`: an MCP server through which coding agents use web pages in the app, as far as the user allows it.
+- `crates/knui-wire`: what the app says to these two, and they to it.
 
 ## License
 

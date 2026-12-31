@@ -58,7 +58,7 @@ wrap_download_handler! {
 
     impl DownloadHandler {
         fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> c_int {
-            1
+            (!self.outlet.is_for_agents()).into()
         }
 
         fn on_before_download(

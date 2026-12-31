@@ -40,6 +40,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/ads-worker.js":
             worker = f'onmessage = () => fetch("http://ads.localhost:{sys.argv[1]}/log/ad: worker", {{ mode: "no-cors" }}).then(() => fetch("/log/worker loaded"), () => fetch("/log/worker failed"));'
             return self.reply(worker, headers=[("Content-Type", "text/javascript")])
+        if self.path == "/hang":
+            return self.reply("<title>Hang</title><script>setTimeout(() => { for (;;); }, 300)</script>")
+        if self.path == "/elsewhere":
+            return self.reply("", 302, [("Location", f"http://localhost:{sys.argv[1]}/page/elsewhere")])
         if self.path == "/file":
             print("file asked for", flush=True)
             return self.reply("saved", headers=[("Content-Disposition", "attachment; filename=report.txt")])

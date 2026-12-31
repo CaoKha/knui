@@ -16,6 +16,7 @@ use rune::{
     Waker,
 };
 
+use crate::agents::Agents;
 use crate::checkouts::Checkout;
 use crate::dialog::{Closing, Dialog};
 use crate::icons;
@@ -45,6 +46,7 @@ pub(crate) struct State {
     pub(crate) core: Core,
     pub(crate) terminals: Terminals,
     pub(crate) web: Web,
+    pub(crate) agents: Agents,
     pub(crate) sidebar: Sidebar,
     pub(crate) panel: Panel,
     pub(crate) menus: Menus,
@@ -148,7 +150,7 @@ pub(crate) fn page(pane: PaneId) -> PageId {
     PageId(pane.0)
 }
 
-fn pane(page: PageId) -> PaneId {
+pub(crate) fn pane(page: PageId) -> PaneId {
     PaneId(page.0)
 }
 
@@ -180,6 +182,7 @@ impl State {
             notices: Notices::new(),
             next_menu: None,
             web,
+            agents: Agents::new(wake),
             sidebar: Sidebar::default(),
             active: false,
             focused: None,
@@ -635,7 +638,9 @@ impl State {
         match change {
             // The view shows it.
             Change::Titled | Change::Opened | Change::Crashed | Change::Asks => {}
+            Change::Did { page, did } => self.did(pane(page), did),
             Change::EngineEnded => {
+                self.agents.engine_ended();
                 self.next_menu = None;
                 if self.menus.question().is_some() {
                     self.menus.close();
@@ -844,11 +849,16 @@ impl State {
             }
         }
         self.web.retain(|page| layout.page(pane(page)).is_some());
+        self.agents.retain(|pane| layout.page(pane).is_some());
         self.terminals.retain(|id| layout.pane(id).is_some());
 
         let space = layout.shown_space();
         let shown = space.and_then(|space| space.panel().shown_page());
         self.web.show_only(shown.map(|shown| page(shown.id)));
+        // What the page asks itself comes first.
+        let own = |id: PaneId| self.web.page(page(id)).and_then(Page::question);
+        let asks = shown.map(|shown| shown.id).filter(|id| own(*id).is_none());
+        self.agents.see(asks);
         let panes = space.map(|space| space.shown_tab().root().panes());
         let terminals = panes.into_iter().flatten();
         let terminals = terminals.map(|pane| (pane.id, workspace.is_running(pane.id)));
@@ -1208,6 +1218,7 @@ fn picked<T>(answer: Result<Option<T>, FileDialogError>) -> Option<T> {
 pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut changed = s.core.update();
     s.open_asked(tx);
+    changed |= s.hear_agents(tx);
     s.notify();
     changed |= s.follow_user();
     match s.menus.update(tx) {
