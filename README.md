@@ -60,7 +60,7 @@ knui-server kill abc-7
 
 ## Web pages for coding agents
 
-A coding agent can open, read, see and use web pages in Knui once you add `knui-mcp` to it, an MCP server that comes with Knui:
+A coding agent can open, read, see, use and close web pages in Knui once you add `knui-mcp` to it, an MCP server that comes with Knui:
 
 ```sh
 claude mcp add --scope user knui -- knui-mcp    # Claude Code
@@ -69,7 +69,7 @@ codex mcp add knui -- knui-mcp                  # Codex
 
 Then ask it for something like "open localhost:3000 in Knui, log in as the test user and see if the form looks right". Knui's window has to be open.
 
-- The agent opens pages of its own. They have logins of their own, not yours, and Knui asks you the first time for each site.
+- The agent opens pages of its own. They have logins of their own, not yours, and Knui asks you the first time for each site. It can close only the pages that it opened, and none that you type in.
 - To let agents use a page of yours, press the robot in its bar. They then act there with your login, as you, until you press it again or the page goes to another site.
 - Agents can't answer a page's dialogs, upload or save files, open windows, or run scripts of their own in a page.
 - What a page says can mislead an agent. Lend it only pages where you would accept a mistake.

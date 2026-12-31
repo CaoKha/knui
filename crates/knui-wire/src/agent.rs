@@ -24,6 +24,10 @@ pub enum Ask {
     Open {
         url: String,
     },
+    /// Only a page that it opened.
+    Close {
+        page: PageId,
+    },
     Act {
         page: PageId,
         act: Act,
