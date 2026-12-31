@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cef::{BrowserHost, ImplBrowser, ImplBrowserHost};
-use knui_wire::{Act, Failure, Site};
+use knui_wire::{Act, Element, Failure, Outcome, Site};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -21,48 +22,76 @@ const LOAD_CHECK: Duration = Duration::from_millis(50);
 const ANSWER: Duration = Duration::from_secs(10);
 /// How many bytes of an outline an agent gets at most.
 const MOST_TEXT: usize = 50_000;
+/// How long to wait for an answer before looking whether it is still wanted.
+const ANSWER_CHECK: Duration = Duration::from_millis(50);
+/// How long a page takes to show that it loads something, after it was used.
+const REACTION: Duration = Duration::from_millis(100);
+/// How many letters of Chromium's 32 for a document an agent sees.
+const DOCUMENT: usize = 6;
+/// What uses an element.
+const USE: &str = include_str!("agent.js");
 /// The role of a whole document, whose name is its title.
 const ROOT: &str = "RootWebArea";
 
-/// Does something with a page that is at `site`. Takes its time, so not on a thread that others wait for.
+/// Does something with a page that is at `site`, unless it is `stopped` before. Takes its time, so not on a thread that others wait for.
 pub(crate) fn act(
     page: &BrowserHost,
     tools: &DevTools,
     site: &Site,
     act: Act,
-) -> Result<String, Failure> {
+    stopped: &AtomicBool,
+) -> Result<Outcome, Failure> {
     let loads = || {
         page.browser()
             .is_some_and(|browser| browser.is_loading() == 1)
     };
     let begin = Instant::now();
-    while loads() && begin.elapsed() < LOAD {
+    while loads() && begin.elapsed() < LOAD && !stopped.load(Relaxed) {
         thread::sleep(LOAD_CHECK);
     }
     let calls = Calls {
         tools,
         until: Instant::now() + ANSWER,
+        stopped,
     };
     match act {
-        Act::Read => calls.read(site),
+        Act::Read => return calls.read(site).map(Outcome::Text),
+        Act::Click(element) => calls.use_element(site, &element, None, false)?,
+        Act::Type { into, text, enter } => calls.use_element(site, &into, Some(&text), enter)?,
     }
+    thread::sleep(REACTION);
+    Ok(Outcome::Done)
 }
 
 /// Calls that have to be answered in time.
 struct Calls<'a> {
     tools: &'a DevTools,
     until: Instant,
+    stopped: &'a AtomicBool,
 }
 
 impl Calls<'_> {
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Relaxed)
+    }
+
     fn ask<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, Failure> {
+        if self.is_stopped() {
+            return Err(Failure::NoAnswer);
+        }
         let (to, answer) = mpsc::sync_channel(1);
         self.tools.call(method, &params, move |answer| {
             // It fails only if it came too late.
             let _ = to.try_send(answer.to_vec());
         });
-        let left = self.until.saturating_duration_since(Instant::now());
-        let answer = answer.recv_timeout(left).map_err(|_| Failure::NoAnswer)?;
+        let answer = loop {
+            match answer.recv_timeout(ANSWER_CHECK) {
+                Ok(answer) => break answer,
+                Err(RecvTimeoutError::Timeout)
+                    if Instant::now() < self.until && !self.is_stopped() => {}
+                Err(_) => return Err(Failure::NoAnswer),
+            }
+        };
         serde_json::from_slice(&answer).map_err(|error| {
             eprintln!("knui-web: bad answer to {method}: {error}");
             Failure::NoAnswer
@@ -96,9 +125,10 @@ impl Calls<'_> {
     fn read(&self, site: &Site) -> Result<String, Failure> {
         let documents = self.documents(site)?;
         let mut outline = Outline::default();
-        for Document { id, .. } in &documents {
-            let tree: Tree = self.ask("Accessibility.getFullAXTree", json!({ "frameId": id }))?;
-            outline.add(&tree.nodes);
+        for document in &documents {
+            let frame = json!({ "frameId": document.id });
+            let tree: Tree = self.ask("Accessibility.getFullAXTree", frame)?;
+            outline.add(document.short(), &tree.nodes);
         }
         // Else some of it can be from another site.
         let now = self.documents(site)?;
@@ -107,6 +137,77 @@ impl Calls<'_> {
         }
         Ok(outline.text)
     }
+
+    /// Runs [`USE`] on an element. That belongs to its document, so it does nothing once the page is elsewhere.
+    fn use_element(
+        &self,
+        site: &Site,
+        element: &Element,
+        text: Option<&str>,
+        enter: bool,
+    ) -> Result<(), Failure> {
+        let is_its = |document: &Document| document.short() == element.document;
+        let document = self.documents(site)?.into_iter().find(is_its);
+        let document = document.ok_or(Failure::Gone)?;
+        let world = json!({ "frameId": document.id, "worldName": "knui" });
+        let World {
+            execution_context_id: context,
+        } = self.ask("Page.createIsolatedWorld", world)?;
+        let node = json!({ "backendNodeId": element.node, "executionContextId": context });
+        // It fails if there is no such node.
+        let Resolved { object } = self
+            .ask("DOM.resolveNode", node)
+            .map_err(|_| Failure::Gone)?;
+        // Else it can be one of another document with the same number.
+        if !self.documents(site)?.contains(&document) {
+            return Err(Failure::Gone);
+        }
+        let call = json!({
+            "functionDeclaration": USE,
+            "objectId": object.object_id,
+            "arguments": [{ "value": text }, { "value": enter }],
+            "returnByValue": true,
+        });
+        let returned: Returned = self
+            .ask("Runtime.callFunctionOn", call)
+            .map_err(|_| Failure::Unsure)?;
+        match returned.result.value.as_str() {
+            Some("") => Ok(()),
+            Some("gone") => Err(Failure::Gone),
+            Some("unfit") => Err(Failure::Unfit),
+            _ => {
+                eprintln!(
+                    "knui-web: failed to use an element: {:?}",
+                    returned.exception_details
+                );
+                Err(Failure::Unsure)
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct World {
+    execution_context_id: i64,
+}
+
+#[derive(Deserialize)]
+struct Resolved {
+    object: Object,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Object {
+    object_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Returned {
+    result: Told,
+    exception_details: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +239,13 @@ struct Document {
     loader_id: String,
 }
 
+impl Document {
+    /// What an agent sees of it.
+    fn short(&self) -> &str {
+        self.loader_id.get(..DOCUMENT).unwrap_or(&self.loader_id)
+    }
+}
+
 #[derive(Deserialize)]
 struct Tree {
     nodes: Vec<Node>,
@@ -154,6 +262,8 @@ struct Node {
     value: Told,
     properties: Vec<Property>,
     child_ids: Vec<String>,
+    #[serde(rename = "backendDOMNodeId")]
+    element: Option<i64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -203,18 +313,30 @@ impl Node {
     }
 
     /// Its line in the outline, if it says anything.
-    fn line(&self, role: &str) -> Option<String> {
+    fn line(&self, document: &str, role: &str) -> Option<String> {
         let (name, value) = (self.name.text(), self.value.text());
         if role == "StaticText" {
-            return Some(name).filter(|name| !name.is_empty());
+            // In quotes, as it could look like something that can be used.
+            return (!name.is_empty()).then(|| format!("\"{name}\""));
         }
         if name.is_empty() && value.is_empty() && !self.can_be_used() {
             return None;
         }
-        let mut line = if role == ROOT { "page" } else { role }.to_owned();
+        let mut line = String::new();
+        if let Some(node) = self.element.filter(|_| role != ROOT && self.can_be_used()) {
+            let document = document.to_owned();
+            let _ = write!(line, "[{}] ", Element { document, node });
+        }
+        line.push_str(if role == ROOT { "page" } else { role });
         for text in [&name, &value] {
             if !text.is_empty() {
                 let _ = write!(line, " \"{text}\"");
+            }
+        }
+        for state in ["checked", "disabled", "expanded"] {
+            if matches!(self.property(state), Some(value) if *value == json!(true) || *value == json!("true"))
+            {
+                let _ = write!(line, " ({state})");
             }
         }
         if let Some(Value::String(url)) = self.property("url")
@@ -234,7 +356,7 @@ struct Outline {
 }
 
 impl Outline {
-    fn add(&mut self, nodes: &[Node]) {
+    fn add(&mut self, document: &str, nodes: &[Node]) {
         let known: HashMap<&str, &Node> = nodes
             .iter()
             .map(|node| (node.node_id.as_str(), node))
@@ -249,11 +371,9 @@ impl Outline {
             if role == "InlineTextBox" {
                 continue;
             }
-            let line = node.line(&role).filter(|_| !node.ignored);
+            let line = node.line(document, &role).filter(|_| !node.ignored);
             let is_said = role == "StaticText"
-                && said.is_some_and(|at: usize| {
-                    line.as_ref().is_some_and(|line| lines[at].contains(line))
-                });
+                && said.is_some_and(|at: usize| lines[at].contains(&node.name.text()));
             let (mut inner, mut said) = (depth, said);
             if let Some(line) = line.filter(|_| !is_said) {
                 if self.text.len() + 2 * depth + line.len() > MOST_TEXT {
@@ -280,7 +400,7 @@ mod tests {
     fn outline(nodes: Value) -> String {
         let nodes: Vec<Node> = serde_json::from_value(nodes).unwrap();
         let mut outline = Outline::default();
-        outline.add(&nodes);
+        outline.add("3f09ab", &nodes);
         outline.text
     }
 
@@ -296,14 +416,15 @@ mod tests {
             { "nodeId": "2", "role": { "value": "heading" }, "name": { "value": "Hi  you" }, "childIds": ["4"] },
             { "nodeId": "4", "role": { "value": "StaticText" }, "name": { "value": "Hi" } },
             { "nodeId": "3", "ignored": true, "role": { "value": "none" }, "childIds": ["5", "6"] },
-            { "nodeId": "5", "role": { "value": "textbox" }, "value": { "value": 7 }, "properties": is_usable },
+            { "nodeId": "5", "role": { "value": "textbox" }, "value": { "value": 7 }, "properties": is_usable, "backendDOMNodeId": 17 },
             { "nodeId": "6", "role": { "value": "generic" }, "childIds": ["9"] },
             { "nodeId": "9", "role": { "value": "StaticText" }, "name": { "value": "Hi" } },
             { "nodeId": "7", "role": { "value": "link" }, "name": { "value": "More" }, "properties": link },
             { "nodeId": "8", "role": { "value": "region" }, "name": { "value": "Hi all" }, "childIds": ["10"] },
-            { "nodeId": "10", "role": { "value": "StaticText" }, "name": { "value": "Hi" } },
+            { "nodeId": "10", "role": { "value": "StaticText" }, "name": { "value": "Hi" }, "childIds": ["11"] },
+            { "nodeId": "11", "role": { "value": "StaticText" }, "name": { "value": "[3f09ab-18] button" } },
         ]));
-        let wanted = "page \"Title\"\nheading \"Hi you\"\ntextbox \"7\"\nHi\nlink \"More\" https://a.example/\nregion \"Hi all\"\n  Hi\n";
+        let wanted = "page \"Title\"\nheading \"Hi you\"\n[3f09ab-17] textbox \"7\"\n\"Hi\"\nlink \"More\" https://a.example/\nregion \"Hi all\"\n  \"Hi\"\n    \"[3f09ab-18] button\"\n";
         assert_eq!(text, wanted);
     }
 

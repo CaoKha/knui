@@ -2872,6 +2872,8 @@ def main():
         return agents(pointer, site.log)
     if SCENARIO == "mcp":
         return mcp(pointer, site.log)
+    if SCENARIO == "use":
+        return use(pointer, site.log)
     if SCENARIO == "lend":
         return lend(pointer, site.log)
     if SCENARIO == "windows":
@@ -3370,6 +3372,19 @@ class Agent:
         ok, why = self.use("read", page=page)
         check(f"page {page} can't be read: {why}", not ok and all(word in why for word in words) and "localhost" not in why)
 
+    def number(self, page, what):
+        """The number of an element that a page shows, such as 'button "Send"'."""
+        line = next((line for line in self.read(page, what).splitlines() if line.lstrip().startswith("[") and f"] {what}" in line), None)
+        check(f"page {page} shows {what}", line)
+        return line.split("[")[1].split("]")[0]
+
+    def click(self, page, what):
+        """Clicks what a page shows, and tells what came of it."""
+        return self.use("click", page=page, element=self.number(page, what))
+
+    def type(self, page, what, text, **more):
+        return self.use("type", page=page, element=self.number(page, what), text=text, **more)
+
     def leave(self):
         self.process.stdin.close()
         self.process.wait(5)
@@ -3383,7 +3398,7 @@ def mcp(pointer, site):
     portal = Portal()
     agent = Agent("Tester")
     tools = [tool["name"] for tool in agent.call("tools/list")["tools"]]
-    check(f"an agent finds the tools: {tools}", sorted(tools) == ["list", "open", "read"])
+    check(f"an agent finds the tools: {tools}", sorted(tools) == ["click", "list", "open", "read", "type"])
     ok, why = agent.use("list")
     check(f"with the window closed it hears so: {why}", not ok and "window is closed" in why)
 
@@ -3527,6 +3542,124 @@ def mcp(pointer, site):
     check("the engine stops in time while an agent waits", "did not stop in time" not in app.log.read_text())
 
 
+def use(pointer, site):
+    """An agent clicks and types in its own pages, and logs in there."""
+    said = lambda line: site.read_text().splitlines().count(line)
+    hears = lambda what, line, times=1: check(what, soon(lambda: said(line), times) == times)
+    saved = pathlib.Path(os.environ["HOME"]) / "Downloads"
+    shutil.rmtree(saved, ignore_errors=True)
+    portal = Portal()
+    mine = new_folder("mine")
+    app = terminal(pointer, mine)
+    agent = Agent("Tester")
+    page = agent.open(f"{SITE}/")
+    # GNOME makes the virtual mouse at the first move, and loses a click that follows too soon.
+    pointer.move(right_side() - 110, page_corner()[1])
+    time.sleep(1)
+    click_at(pointer, right_side() - 110, page_corner()[1] + 18)
+    ok, why = agent.type(page, "textbox", "tester")
+    check(f"an agent types: {why}", ok)
+    password = agent.read(page).split("] textbox")[1].split("[")[-1]
+    check("and sends the form with Enter", agent.use("type", page=page, element=password, text="test-only", enter=True)[0])
+    check("that logs it in", "Logged in" in agent.read(page, "Logged in"))
+    ok, why = agent.use("click", page=page, element=password)
+    check(f"a number of the page before counts no more: {why}", not ok and "any more" in why)
+    for element in ("", "17", "x-y", "3f09ab-99999999"):
+        ok, why = agent.use("click", page=page, element=element)
+        check(f"nor is {element!r} one: {why}", not ok and "ead" in why)
+
+    form = agent.open(f"{SITE}/form")
+    text = agent.read(form, "Send")
+    print(text)
+    screenshot("form")
+    check("a page can't show a number itself", '"[aaaaaa-17] button' in text and "\n[aaaaaa" not in text)
+    agent.type(form, 'textbox "Name"', "Zoë & co")
+    hears("typing replaces what is there", "input name Zoë & co")
+    agent.type(form, 'textbox "Note"', "one\ntwo")
+    check("a text can have lines", 'textbox "Note" "one two"' in agent.read(form))
+    ok, why = agent.type(form, 'combobox "Colour"', "Green")
+    hears("typing in a list picks", "input colour Green")
+    agent.click(form, 'option "Red"')
+    hears("and so does a click on what is in it", "input colour Red")
+    ok, why = agent.type(form, 'combobox "Colour"', "Blue")
+    check(f"but not what can't be chosen: {why}", not ok and "no such choice" in why)
+    agent.click(form, 'checkbox "Agree"')
+    hears("a click checks a box", "input agree true")
+    check("which the page then shows", "(checked)" in agent.read(form))
+    agent.type(form, 'textbox "Letter"', "Hello")
+    check("an editor takes text", soon(lambda: 'textbox "Letter" "Hello"' in agent.read(form), True))
+    agent.type(form, 'Date "Day"', "2027-01-02")
+    hears("a date can be typed", "input day 2027-01-02")
+    check("and doesn't get into the editor", 'textbox "Letter" "Hello"' in agent.read(form))
+    ok, why = agent.type(form, 'Date "Day"', "tomorrow")
+    check(f"what is no date changes nothing: {why}", not ok and "take that" in why and "2027" in agent.read(form))
+    agent.type(form, 'textbox "Search"', "knui", enter=True)
+    hears("a field hears Enter", "search Enter knui")
+    hears("and that it has the keyboard", "search has the keyboard")
+    agent.click(form, 'button "Menu"')
+    check("a menu that opens at the press opens", "Choice" in agent.read(form, "Choice"))
+    agent.click(form, 'button "Choice"')
+    hears("and stays open for a choice", "chosen")
+    hears("a field hears that it lost the keyboard", "search has it no more")
+    agent.click(form, 'button "Far"')
+    hears("a click scrolls to what is far down", "far true")
+    once = agent.number(form, 'button "Once"')
+    agent.use("click", page=form, element=once)
+    ok, why = agent.use("click", page=form, element=once)
+    check(f"what the page removed can't be clicked: {why}", not ok and "any more" in why)
+    ok, why = agent.type(form, 'button "Far"', "text")
+    check(f"nor can a button be typed in: {why}", not ok and "no field" in why)
+    check("what is disabled has no number", '] button "Off"' not in agent.read(form) and 'button "Off" (disabled)' in agent.read(form))
+    check("the page couldn't mislead it", said("tricked") == 0)
+
+    count = lambda: (int(shell_eval("global.get_window_actors().length")), len(layout()["spaces"][0]["panel"]["views"]))
+    before = count()
+    agent.click(form, 'button "Window"')
+    hears("a click opens no window", "window null")
+    agent.click(form, 'link "New page"')
+    agent.click(form, 'link "Download"')
+    agent.click(form, 'button "Upload')
+    settled(1)
+    check("nor a tab or a dialog, and saves no file", count() == before and not portal.asked and not (saved.exists() and any(saved.iterdir())))
+    here = says(pointer, mine, "pwd").strip()
+    check("all that leaves the keyboard in the shell", here == str(mine))
+
+    begin = time.monotonic()
+    ok, why = agent.click(form, 'button "Confirm"')
+    check(f"a dialog is for the user: {why}", not ok and "dialog" in why and time.monotonic() - begin < 3)
+    settled(1)
+    screenshot("dialog")
+    ok, why = agent.use("read", page=form)
+    check(f"and holds up all else: {why}", not ok and "dialog" in why)
+    click_at(pointer, right_side() - 92, page_corner()[1] + 18)
+    check("until they answered", "Send" in agent.read(form, "Send"))
+    hears("as they like", "sure true")
+    far = agent.number(form, 'button "Far"')
+    agent.click(form, 'button "Later"')
+    ok, why = agent.use("click", page=form, element=far)
+    check(f"a click that waits for the page hears of a dialog: {why}", not ok and "dialog" in why)
+    settled(0.5)
+    pointer.key(ENTER)
+    hears("the user answers that", "later undefined")
+    time.sleep(3)
+    check("and the click isn't done after all", said("far true") == 1)
+    agent.click(form, 'button "Send"')
+    check("a click sends a form", "page/sent?name=" in agent.read(form, "page/sent"))
+    # Else the page that has the keyboard since the dialog would stay before the new one.
+    click_at(pointer, *(place + 100 for place in pane_corner()))
+    other = agent.open(f"{SITE}/form")
+    agent.type(other, 'textbox "Alone"', "text", enter=True)
+    check("Enter sends a form without a button", "page/sent?elements=text" in agent.read(other, "page/sent"))
+    other = agent.open(f"{SITE}/form")
+    agent.click(other, 'button "Leave"')
+    wait_for("other site", lambda: said("loaded elsewhere"), 5)
+    settled(0.5)
+    agent.refused(other, "another site")
+    ok, why = agent.use("click", page=other, element=once)
+    check(f"nothing is clicked on another site: {why}", not ok and "hasn't answered" in why)
+    kill(app)
+
+
 def lend(pointer, site):
     """The user lends agents a page of their own, for the site that it is at."""
     said = lambda line: site.read_text().splitlines().count(line)
@@ -3551,10 +3684,10 @@ def lend(pointer, site):
         # A press just after a page came to another site doesn't count.
         time.sleep(0.7)
 
-    def ends(act, within):
-        """Whether an agent that reads a page that hangs hears soon after an act that it may not."""
+    def ends(act, within, tool="read", **more):
+        """Whether an agent that uses a page that is busy hears soon after an act that it may not."""
         heard = []
-        asks = threading.Thread(target=lambda: heard.append((*agent.use("read", page=number), time.monotonic())))
+        asks = threading.Thread(target=lambda: heard.append((*agent.use(tool, page=number, **more), time.monotonic())))
         asks.start()
         time.sleep(1)
         act()
@@ -3625,7 +3758,20 @@ def lend(pointer, site):
     agent.refused(number, "no such page")
     check("a press that comes just after doesn't lend the page there", shell_eval("global.display.focus_window.title") == "elsewhere")
 
-    visit("page/mine", "mine")
+    visit("form", "Form")
+    robot()
+    pages = lambda: len(layout()["spaces"][0]["panel"]["views"])
+    link = agent.number(number, 'link "New page"')
+    click_at(pointer, left + 300, top + 500)
+    agent.use("click", page=number, element=link)
+    settled(1)
+    check("an agent's click opens no tab, also just after one of the user", pages() == 1)
+    far = agent.number(number, 'button "Far"')
+    agent.click(number, 'button "Load"')
+    pointer.move(left + PANEL - 1 - 2 * GAP - 18, top - BAR // 2)
+    check("a press ends a click that waits for the page", ends(pointer.click, 0.2, "click", element=far))
+    time.sleep(3)
+    check("so that it never comes", said("far true") == 0)
     robot()
     visit("hang", "Hang")
     check("another press ends it at once", ends(pointer.click, 0.2))

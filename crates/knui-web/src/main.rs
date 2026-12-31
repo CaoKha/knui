@@ -17,6 +17,7 @@ use std::fs::{self, File, TryLockError};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -29,7 +30,7 @@ use cef::{
     Settings, args::Args, sys,
 };
 use knui_wire::{
-    Answer, Command, DownloadId, Event, Failure, FileKind, MenuLine, PageId, Pick, Profile,
+    Act, Answer, Command, DownloadId, Event, Failure, FileKind, MenuLine, PageId, Pick, Profile,
     Progress, Question, QuestionId,
 };
 use rustix::process::{Signal, getpid, kill_process};
@@ -326,6 +327,16 @@ enum Way {
     Again,
 }
 
+/// What is done for an agent, until the app hears what came of it.
+struct Acting {
+    page: PageId,
+    /// Whether it does more than read.
+    uses: bool,
+    /// Set once nobody wants it any more.
+    stopped: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
 /// Everything that changes while the app is there.
 struct Engine {
     context: RequestContext,
@@ -344,7 +355,7 @@ struct Engine {
     /// How many questions there were.
     asked: u32,
     /// What is done for agents. Each holds on to its page.
-    acts: Vec<JoinHandle<()>>,
+    acts: Vec<Acting>,
     /// The downloads that aren't over, with their files.
     running: HashMap<DownloadId, (PathBuf, Option<DownloadItemCallback>)>,
 }
@@ -441,6 +452,7 @@ impl Engine {
                 }
             }
             Command::Close(page) => {
+                self.stop_acts(page);
                 if let Some(Some(closing)) = self.browsers.get_mut(&Place::Page(page)) {
                     closing.leaves = None;
                     closing.host.close_browser(1);
@@ -462,6 +474,7 @@ impl Engine {
                     self.lent().insert(page);
                 } else {
                     self.lent().remove(&page);
+                    self.stop_acts(page);
                 }
             }
             Command::Act { page, site, act } => match self.page(page) {
@@ -472,12 +485,20 @@ impl Engine {
                 }) => {
                     let (host, tools) = (host.clone(), Arc::clone(tools));
                     let inputs = self.inputs.clone();
-                    self.acts.retain(|act| !act.is_finished());
-                    self.acts.push(thread::spawn(move || {
-                        let did = agent::act(&host, &tools, &site, act);
+                    let uses = act != Act::Read;
+                    let stopped = Arc::new(AtomicBool::new(false));
+                    let is_stopped = Arc::clone(&stopped);
+                    let thread = thread::spawn(move || {
+                        let did = agent::act(&host, &tools, &site, act, &is_stopped);
                         // It fails only while the engine stops, and then the app hears of that.
                         let _ = inputs.send(Input::Event(Event::Did { page, did }));
-                    }));
+                    });
+                    self.acts.push(Acting {
+                        page,
+                        uses,
+                        stopped,
+                        thread,
+                    });
                 }
                 _ => self.tell(&Event::Did {
                     page,
@@ -486,6 +507,17 @@ impl Engine {
             },
         }
         Ok(())
+    }
+
+    /// Whether an agent clicks or types there.
+    fn is_used(&self, page: PageId) -> bool {
+        self.acts.iter().any(|act| act.page == page && act.uses)
+    }
+
+    fn stop_acts(&self, page: PageId) {
+        for act in self.acts.iter().filter(|act| act.page == page) {
+            act.stopped.store(true, Relaxed);
+        }
     }
 
     fn lent(&self) -> MutexGuard<'_, HashSet<PageId>> {
@@ -617,6 +649,7 @@ impl Engine {
                 self.withdraw(place, |_| true)?;
                 if let Place::Page(page) = place {
                     self.lent().remove(&page);
+                    self.stop_acts(page);
                     // Nobody would see what they ask.
                     for (popup, browser) in &self.browsers {
                         if popup.page() == page
@@ -699,6 +732,10 @@ impl Engine {
                 question,
                 reply,
             } => {
+                if matches!(reply, Reply::Dialog(_)) {
+                    // The app tells the agent of the dialog, so nothing may be done once that is answered.
+                    self.stop_acts(place.page());
+                }
                 let id = self.keep(place, reply);
                 self.tell(&Event::Asks {
                     page: place.page(),
@@ -771,7 +808,15 @@ impl Engine {
                     progress,
                 })?;
             }
-            Input::Event(event) => self.tell(&event)?,
+            Input::Event(Event::NewPage { beside, .. }) if self.is_used(beside) => {
+                // By an agent, though the user may have pressed something there just before.
+            }
+            Input::Event(event) => {
+                if let Event::Did { page, .. } = event {
+                    self.acts.retain(|act| act.page != page);
+                }
+                self.tell(&event)?;
+            }
             Input::Entered(window) => {
                 // CEF would pass it on to the window inside only after 100 ms.
                 let mut browsers = self.browsers.values().flatten();
@@ -849,6 +894,10 @@ impl Engine {
     /// Closes the pages, so that sites can save what they hold. Chromium wants back all that it gave
     /// before it shuts down.
     fn close(self, inbox: &Receiver<Input>) {
+        let acts = self.acts;
+        for act in &acts {
+            act.stopped.store(true, Relaxed);
+        }
         for (_, reply) in self.questions.into_values() {
             reply.give(Answer::No);
         }
@@ -859,10 +908,9 @@ impl Engine {
         let mut unfinished: Vec<PathBuf> =
             self.running.into_values().map(|(path, _)| path).collect();
         let deadline = Instant::now() + CLOSE_PAGES;
-        // An act ends with its page.
-        let acts = self.acts;
-        let is_done =
-            |browsers: &Browsers| browsers.is_empty() && acts.iter().all(JoinHandle::is_finished);
+        let is_done = |browsers: &Browsers| {
+            browsers.is_empty() && acts.iter().all(|act| act.thread.is_finished())
+        };
         while !is_done(&browsers) && Instant::now() < deadline {
             match inbox.recv_timeout(CLOSE_GONE) {
                 Ok(Input::Created { host, .. }) => host.close_browser(1),

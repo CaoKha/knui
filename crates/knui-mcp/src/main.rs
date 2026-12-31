@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use knui_wire::{Ask, PageId, Reply, Request};
+use knui_wire::{Act, Ask, NoElement, PageId, Reply, Request};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::schemars::{self, JsonSchema};
@@ -53,6 +53,26 @@ struct OfPage {
     page: u32,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct Click {
+    /// The number of the page.
+    page: u32,
+    /// The number of the element, in brackets in what "read" shows.
+    element: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Type {
+    /// The number of the page.
+    page: u32,
+    /// The number of the field, in brackets in what "read" shows.
+    element: String,
+    text: String,
+    /// Whether to press Enter then, as to send a form.
+    #[serde(default)]
+    enter: bool,
+}
+
 #[tool_router]
 impl Pages {
     /// Lists the web pages in Knui that you may use, with their numbers.
@@ -73,14 +93,42 @@ impl Pages {
         self.ask(Ask::Open { url }, &context).await
     }
 
-    /// Reads the text of a page as an outline, with its links, buttons and fields.
+    /// Reads the text of a page as an outline, with its links, buttons and fields. What can be used has its number
+    /// before it, in brackets. The numbers count until the page shows another document.
     #[tool(annotations(read_only_hint = true))]
     async fn read(
         &self,
         Parameters(OfPage { page }): Parameters<OfPage>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.ask(Ask::Read(PageId(page)), &context).await
+        self.act(page, Ok(Act::Read), &context).await
+    }
+
+    /// Clicks something in a page. It opens no windows or tabs and saves no files: open the address of a link instead.
+    #[tool]
+    async fn click(
+        &self,
+        Parameters(Click { page, element }): Parameters<Click>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.act(page, element.parse().map(Act::Click), &context)
+            .await
+    }
+
+    /// Types text into a field of a page, in place of what is there. In a list, it picks what is called so.
+    #[tool(name = "type")]
+    async fn type_text(
+        &self,
+        Parameters(Type {
+            page,
+            element,
+            text,
+            enter,
+        }): Parameters<Type>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let act = element.parse().map(|into| Act::Type { into, text, enter });
+        self.act(page, act, &context).await
     }
 }
 
@@ -88,6 +136,19 @@ impl Pages {
 impl ServerHandler for Pages {}
 
 impl Pages {
+    async fn act(
+        &self,
+        page: u32,
+        act: Result<Act, NoElement>,
+        context: &RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let page = PageId(page);
+        match act {
+            Ok(act) => self.ask(Ask::Act { page, act }, context).await,
+            Err(error) => refusal(error.to_string()),
+        }
+    }
+
     async fn ask(&self, ask: Ask, context: &RequestContext<RoleServer>) -> CallToolResult {
         // Newer agents say who they are with each request, older ones at the start.
         let client = context.meta.client_info().or_else(|| {

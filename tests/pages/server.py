@@ -25,7 +25,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             who = SESSION in (self.headers.get("Cookie") or "")
             print("home: logged in" if who else "home: logged out", flush=True)
             return self.reply("<title>Home</title><h1>Logged in</h1>" if who else FORM)
-        if self.path in ("/browse", "/closing", "/popup"):
+        if self.path in ("/browse", "/closing", "/popup", "/form"):
             return self.reply((ROOT / f"{self.path[1:]}.html").read_text())
         if self.path == "/ads":
             return self.reply((ROOT / "ads.html").read_text().replace("PORT", sys.argv[1]))

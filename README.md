@@ -72,7 +72,7 @@ knui-server kill abc-7
 scripts/gently.sh scripts/setup.sh                  # once, and when the Chromium version changes
 . scripts/env.sh && scripts/gently.sh cargo build --release
 target/release/knui
-tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, scripts, usage, worktrees, removal, panel, changes, browse, look, agents, mcp, lend, soak <seconds>
+tests/run.sh scroll                                 # on an invisible display; or scaled, pages, login, closing, ads, exit, reopen, sandbox, terminals, spaces, tabs, scripts, usage, worktrees, removal, panel, changes, browse, look, agents, mcp, lend, use, soak <seconds>
 tests/run.sh agent                                  # a real Claude Code session, with your login
 tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own

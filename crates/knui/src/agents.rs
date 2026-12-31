@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knui_core::{Page as SavedPage, PaneId, ViewId};
-use knui_wire::{Act, Ask, Failure, Reply, Request, Site};
+use knui_wire::{Act, Ask, Failure, Outcome, Reply, Request, Site};
 use rune::{Tx, Waker};
 use thiserror::Error;
 use url::Url;
@@ -132,7 +132,9 @@ enum Refusal {
     NotOpen,
     #[error("The page crashed. The user can reload it.")]
     Crashed,
-    #[error("The page shows a dialog that only the user can answer.")]
+    #[error(
+        "The page shows a dialog that only the user can answer. Tell them, and wait for them. Then read the page, as your last click or text may have been done already."
+    )]
     Dialog,
     #[error("The page is still busy with the last request.")]
     Busy,
@@ -142,6 +144,12 @@ enum Refusal {
     NotLoaded,
     #[error("The page didn't answer. It may hang or have crashed.")]
     NoAnswer,
+    #[error("The page didn't say what came of it. Read it, as it may have been done.")]
+    Unsure,
+    #[error("The element isn't there any more. Read the page again.")]
+    Gone,
+    #[error("The element can't take that: it is disabled, is no field, or has no such choice.")]
+    Unfit,
     #[error("The page was closed.")]
     Closed,
     #[error(
@@ -158,6 +166,9 @@ impl From<Failure> for Refusal {
             Failure::Elsewhere => Self::Elsewhere,
             Failure::NotLoaded => Self::NotLoaded,
             Failure::NoAnswer => Self::NoAnswer,
+            Failure::Unsure => Self::Unsure,
+            Failure::Gone => Self::Gone,
+            Failure::Unfit => Self::Unfit,
         }
     }
 }
@@ -350,8 +361,8 @@ impl State {
                     match ask {
                         Ask::List => caller.tell(Ok(self.list_for(session))),
                         Ask::Open { url } => caller.tell(self.open_for(session, &url, tx)),
-                        Ask::Read(page) => {
-                            self.act_for(session, shell::pane(page), Act::Read, caller)
+                        Ask::Act { page, act } => {
+                            self.act_for(session, shell::pane(page), act, caller);
                         }
                     }
                 }
@@ -485,7 +496,7 @@ impl State {
         if !page.is_open() {
             return Err(Refusal::NotOpen);
         }
-        if page.question().is_some_and(|asked| asked.is_dialog()) {
+        if page.has_dialog() {
             return Err(Refusal::Dialog);
         }
         if self.agents.acts.contains_key(&pane) {
@@ -495,7 +506,7 @@ impl State {
     }
 
     /// Tells an agent what came of its request.
-    pub(crate) fn did(&mut self, pane: PaneId, did: Result<String, Failure>) {
+    pub(crate) fn did(&mut self, pane: PaneId, did: Result<Outcome, Failure>) {
         // None if it was told already, as when the page closed.
         let Some(Doing {
             site,
@@ -506,7 +517,12 @@ impl State {
         };
         let page = self.web.page(shell::page(pane)).ok_or(Refusal::Closed);
         caller.tell(page.and_then(|page| {
-            let text = did?;
+            let text = match did? {
+                Outcome::Text(text) => text,
+                Outcome::Done => {
+                    return Ok("Done. Read the page to see what came of it.".to_owned());
+                }
+            };
             // Its new address isn't for the agent either.
             if Site::of(&page.url) != Some(site) {
                 return Err(Refusal::Elsewhere);
@@ -516,6 +532,16 @@ impl State {
                 describe(pane, page)
             ))
         }));
+    }
+
+    /// Tells the agents whose pages stand still that these wait for the user.
+    pub(crate) fn see_dialogs(&mut self) {
+        for (pane, doing) in &mut self.agents.acts {
+            let page = self.web.page(shell::page(*pane));
+            if page.is_some_and(Page::has_dialog) {
+                doing.refuse(Refusal::Dialog);
+            }
+        }
     }
 
     /// Lets agents use a page of the user at its site, or no longer.

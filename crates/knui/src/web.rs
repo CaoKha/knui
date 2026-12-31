@@ -9,8 +9,8 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use knui_wire::{
-    Act, Answer, Command, DownloadId, Event, Failure, FileKind, MenuLine, PageId, ParentWindow,
-    Pick, Profile, Progress, Question, QuestionId, Scheme, Shortcut, Site,
+    Act, Answer, Command, DownloadId, Event, Failure, FileKind, MenuLine, Outcome, PageId,
+    ParentWindow, Pick, Profile, Progress, Question, QuestionId, Scheme, Shortcut, Site,
 };
 use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, TextEdit, Waker};
@@ -145,7 +145,7 @@ pub(crate) enum Change {
     /// What came of [`Web::act`].
     Did {
         page: PageId,
-        did: Result<String, Failure>,
+        did: Result<Outcome, Failure>,
     },
     /// It is gone, perhaps because it closed itself.
     Closed(PageId),
@@ -240,6 +240,11 @@ impl Page {
     /// The question to show.
     pub(crate) fn question(&self) -> Option<&Asked> {
         self.questions.first()
+    }
+
+    /// Whether it stands still until the user answers.
+    pub(crate) fn has_dialog(&self) -> bool {
+        self.questions.iter().any(Asked::is_dialog)
     }
 
     /// Takes a question away, and shows the next one.
