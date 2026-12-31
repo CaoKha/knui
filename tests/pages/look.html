@@ -15,7 +15,12 @@
   if ("NAME" === "hung") {
     // Chromium waits for a page that was used and wants to hear of its end.
     for (const end of ["beforeunload", "pagehide", "unload"]) addEventListener(end, () => {});
-    addEventListener("keydown", () => setTimeout(() => { for (;;); }, 300));
+    addEventListener("keydown", event => { if (event.key === "h") setTimeout(() => { for (;;); }, 300); });
   }
+  if ("NAME" === "asks") addEventListener("keydown", event => { if (event.key === "c") fetch(`/log/went on after ${confirm("Go on?")}`, { keepalive: true }); });
+  // Works nearly all the time, but never hangs.
+  const tick = () => { for (const end = Date.now() + 90; Date.now() < end;); fetch("/log/tick"); setTimeout(tick, 10); };
+  if ("NAME" === "busy") tick();
+  if ("NAME" === "stuck") addEventListener("keydown", event => { if (event.key === "h") setTimeout(() => { for (;;); }, 300); });
 </script>
 <body>

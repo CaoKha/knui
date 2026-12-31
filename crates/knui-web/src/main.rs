@@ -4,6 +4,7 @@
 //! its own and its handlers only send [`Input`]s, so the main thread owns everything that changes.
 
 mod adblock;
+mod devtools;
 mod downloads;
 mod handlers;
 mod questions;
@@ -23,8 +24,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail, ensure};
 use cef::{
     BrowserHost, CefString, DownloadItemCallback, FileDialogCallback, ImplBrowser, ImplBrowserHost,
-    ImplDownloadItemCallback, ImplFrame, MouseEvent, Registration, RequestContext,
-    RunContextMenuCallback, Settings, args::Args, sys,
+    ImplDownloadItemCallback, ImplFrame, MouseEvent, RequestContext, RunContextMenuCallback,
+    Settings, args::Args, sys,
 };
 use knui_wire::{
     Answer, Command, DownloadId, Event, FileKind, MenuLine, PageId, Pick, Progress, Question,
@@ -34,6 +35,7 @@ use rustix::process::{Signal, getpid, kill_process};
 use x11rb::protocol::xproto::Window;
 
 use adblock::{Hiding, Requests};
+use devtools::DevTools;
 use handlers::{Outlet, Place};
 use questions::Reply;
 use x11::{Around, Display, WheelStep};
@@ -44,8 +46,8 @@ const INBOX: usize = 1024;
 const HANG: Duration = Duration::from_millis(500);
 /// How long pages get to close.
 const CLOSE_PAGES: Duration = Duration::from_millis(300);
-/// How long one page gets to close while the app goes on, as Chromium has it.
-const CLOSE_PAGE: Duration = Duration::from_secs(1);
+/// How long a page may hold up that it closes or goes elsewhere, as Chromium has it.
+const LEAVE_PAGE: Duration = Duration::from_secs(1);
 /// How long nothing happens until the windows of the pages that aren't closed are looked at.
 const CLOSE_GONE: Duration = Duration::from_millis(10);
 /// How long the engine may run once the app is gone.
@@ -66,6 +68,10 @@ enum Input {
     Closed(Place),
     /// The page had its time to close.
     Overdue(PageId),
+    /// It doesn't hang.
+    Responds(Place),
+    /// A page that is to go elsewhere had its time to respond.
+    Unresponsive(PageId),
     Crashed(Place),
     /// It shows something else now, so its questions don't count any more.
     NewDocument(Place),
@@ -294,8 +300,25 @@ struct Browser {
     /// None for a popup.
     around: Option<Around>,
     scale: f32,
-    /// While it is kept, the page's answers are heard. None for a popup.
-    _answers: Option<Registration>,
+    /// None for a popup.
+    tools: Option<DevTools>,
+    leaves: Option<Leave>,
+    /// Nothing can respond until there is a new document.
+    crashed: bool,
+}
+
+/// A page goes elsewhere once it responds, as Chromium would wait for a script that hangs.
+struct Leave {
+    since: Instant,
+    /// All that was asked for since then, as each Back counts.
+    ways: Vec<Way>,
+}
+
+enum Way {
+    To(String),
+    Back,
+    Forward,
+    Again,
 }
 
 /// Everything that changes while the app is there.
@@ -364,31 +387,28 @@ impl Engine {
                     page.host.set_focus(1);
                 }
             }
-            Command::Load { page, url } => {
-                if let Some(browser) = self.browser(page)
-                    && let Some(frame) = browser.main_frame()
-                {
-                    frame.load_url(Some(&url.as_str().into()));
+            Command::Load { page, url } => self.leave(page, Way::To(url))?,
+            Command::Back(page) => self.leave(page, Way::Back)?,
+            Command::Forward(page) => self.leave(page, Way::Forward)?,
+            Command::Reload(page) => self.leave(page, Way::Again)?,
+            Command::Stop(page) => {
+                if let Some(Some(stopped)) = self.browsers.get_mut(&Place::Page(page)) {
+                    stopped.leaves = None;
+                    if let Some(browser) = stopped.host.browser() {
+                        browser.stop_load();
+                    }
                 }
             }
-            Command::Back(page) => self.on_browser(page, ImplBrowser::go_back),
-            Command::Forward(page) => self.on_browser(page, ImplBrowser::go_forward),
-            Command::Stop(page) => self.on_browser(page, ImplBrowser::stop_load),
-            Command::Reload(page) => self.on_browser(page, ImplBrowser::reload),
             Command::Scheme { page, scheme } => {
-                if let Some(page) = self.page(page) {
-                    scheme::choose(&page.host, scheme);
+                if let Some(tools) = self.tools(page) {
+                    scheme::choose(tools, scheme);
                 }
             }
             Command::Close(page) => {
-                if let Some(closing) = self.page(page) {
+                if let Some(Some(closing)) = self.browsers.get_mut(&Place::Page(page)) {
+                    closing.leaves = None;
                     closing.host.close_browser(1);
-                    let inputs = self.inputs.clone();
-                    thread::spawn(move || {
-                        thread::sleep(CLOSE_PAGE);
-                        // It fails only while the engine stops, and then all pages close.
-                        let _ = inputs.send(Input::Overdue(page));
-                    });
+                    self.after_leave_time(Input::Overdue(page));
                 }
             }
             Command::Answer { question, answer } => {
@@ -405,14 +425,68 @@ impl Engine {
         Ok(())
     }
 
-    fn browser(&self, page: PageId) -> Option<cef::Browser> {
-        self.page(page)?.host.browser()
+    fn tools(&self, page: PageId) -> Option<&DevTools> {
+        self.page(page)?.tools.as_ref()
     }
 
-    fn on_browser(&self, page: PageId, act: impl Fn(&cef::Browser)) {
-        if let Some(browser) = self.browser(page) {
-            act(&browser);
+    fn leave(&mut self, page: PageId, way: Way) -> anyhow::Result<()> {
+        let place = Place::Page(page);
+        // One that waits for an answer can't respond.
+        self.withdraw(place, |reply| matches!(reply, Reply::Dialog(_)))?;
+        let Some(Some(leaving)) = self.browsers.get_mut(&place) else {
+            return Ok(());
+        };
+        if let Some(leave) = &mut leaving.leaves {
+            leave.ways.push(way);
+            return Ok(());
         }
+        leaving.leaves = Some(Leave {
+            since: Instant::now(),
+            ways: vec![way],
+        });
+        let frame = leaving
+            .host
+            .browser()
+            .and_then(|browser| browser.main_frame());
+        match frame {
+            Some(frame) if !leaving.crashed => {
+                handlers::ask(&frame);
+                self.after_leave_time(Input::Unresponsive(page));
+            }
+            _ => self.go(place),
+        }
+        Ok(())
+    }
+
+    /// Lets a page go elsewhere, if it is to.
+    fn go(&mut self, place: Place) {
+        let Some(Some(leaving)) = self.browsers.get_mut(&place) else {
+            return;
+        };
+        let (Some(leave), Some(browser)) = (leaving.leaves.take(), leaving.host.browser()) else {
+            return;
+        };
+        for way in leave.ways {
+            match way {
+                Way::To(url) => {
+                    if let Some(frame) = browser.main_frame() {
+                        frame.load_url(Some(&url.as_str().into()));
+                    }
+                }
+                Way::Back => browser.go_back(),
+                Way::Forward => browser.go_forward(),
+                Way::Again => browser.reload(),
+            }
+        }
+    }
+
+    fn after_leave_time(&self, input: Input) {
+        let inputs = self.inputs.clone();
+        thread::spawn(move || {
+            thread::sleep(LEAVE_PAGE);
+            // It fails only while the engine stops, and then all pages close.
+            let _ = inputs.send(input);
+        });
     }
 
     /// An error means that the engine can't go on, or that the app is gone.
@@ -437,8 +511,8 @@ impl Engine {
                     eprintln!("knui-web: {place:?} may lose the keyboard as it closes: {error}");
                     None
                 });
-                let answers = match place {
-                    Place::Page(page) => scheme::listen(&host, page, self.inputs.clone()),
+                let tools = match place {
+                    Place::Page(_) => Some(DevTools::new(host.clone())),
                     Place::Popup { .. } => None,
                 };
                 let browser = Browser {
@@ -447,7 +521,9 @@ impl Engine {
                     content,
                     around,
                     scale,
-                    _answers: answers,
+                    tools,
+                    leaves: None,
+                    crashed: false,
                 };
                 match place {
                     Place::Page(page) => self.tell(&Event::Opened(page))?,
@@ -485,12 +561,28 @@ impl Engine {
                 }
             }
             Input::Overdue(page) => {
-                if let Some(page) = self.page(page) {
-                    scheme::end_script(&page.host);
+                if let Some(tools) = self.tools(page) {
+                    tools.end_script();
+                }
+            }
+            Input::Responds(place) => self.go(place),
+            Input::Unresponsive(page) => {
+                if let Some(leaving) = self.page(page)
+                    && let Some(leave) = &leaving.leaves
+                    && leave.since.elapsed() >= LEAVE_PAGE
+                {
+                    if let Some(tools) = &leaving.tools {
+                        tools.end_script();
+                    }
+                    self.go(Place::Page(page));
                 }
             }
             Input::Crashed(place) => {
                 self.withdraw(place, |_| true)?;
+                if let Some(Some(browser)) = self.browsers.get_mut(&place) {
+                    browser.crashed = true;
+                }
+                self.go(place);
                 match place {
                     Place::Page(page) => self.tell(&Event::Crashed(page))?,
                     Place::Popup { .. } => {
@@ -501,11 +593,20 @@ impl Engine {
                 }
             }
             Input::NewDocument(place) => {
+                if let Some(Some(browser)) = self.browsers.get_mut(&place) {
+                    browser.crashed = false;
+                }
+                // The one that was asked is gone.
+                self.go(place);
                 self.withdraw(place, |_| true)?;
                 if let Place::Page(page) = place
-                    && let Some(page) = self.page(page)
+                    && let Some(tools) = self.tools(page)
                 {
-                    scheme::ask(&page.host);
+                    let inputs = self.inputs.clone();
+                    scheme::ask(tools, move |scheme| {
+                        // It fails only while the engine stops, and then nobody needs the message.
+                        let _ = inputs.send(Input::Event(Event::Scheme { page, scheme }));
+                    });
                 }
             }
             Input::DialogsGone(place) => {
