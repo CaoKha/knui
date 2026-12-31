@@ -101,6 +101,12 @@ pub enum Command {
         answer: Answer,
     },
     CancelDownload(DownloadId),
+    /// Whether agents may use a page of the user. Then it saves no files, and opens no windows and no dialogs
+    /// for files, as is always so for a page of theirs.
+    Lend {
+        page: PageId,
+        lent: bool,
+    },
     /// Does something for an agent, if the page is at this site. Always gets one [`Event::Did`].
     Act {
         page: PageId,

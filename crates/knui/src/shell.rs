@@ -277,6 +277,12 @@ impl State {
         tx.request_poll();
     }
 
+    /// Takes the keyboard back if a question went whose button had it.
+    pub(crate) fn question_went(&mut self, tx: &Tx) {
+        self.focused
+            .take_if(|(pane, part)| tx.focused() != Some(&part.key(*pane)));
+    }
+
     /// The pane whose terminal or page has the keyboard, as far as Rune knows.
     fn focused_content(&self, tx: &Tx) -> Option<PaneId> {
         let (pane, part) = self.focused?;
@@ -657,7 +663,7 @@ impl State {
                         .take_if(|typed| web.page(page(typed.pane)).is_some());
                 }
             }
-            Change::Moved(page) => {
+            Change::Moved { page, leaves } => {
                 let pane = pane(page);
                 let url = self.web.page(page).map(|page| page.url.clone());
                 let saved = self.layout().and_then(|layout| layout.page(pane));
@@ -665,6 +671,9 @@ impl State {
                     && saved.url != url
                 {
                     self.change(tx, |layout| layout.set_url(pane, url));
+                }
+                if leaves {
+                    self.left_site(pane, tx);
                 }
             }
             Change::NewPage { beside, url } => self.change(tx, |layout| {
@@ -680,9 +689,7 @@ impl State {
                 if self.menus.question() == Some(question) {
                     self.menus.close();
                 }
-                // Its button may have had the keyboard.
-                self.focused
-                    .take_if(|(pane, part)| tx.focused() != Some(&part.key(*pane)));
+                self.question_went(tx);
             }
             Change::Closed(page) => {
                 let pane = pane(page);

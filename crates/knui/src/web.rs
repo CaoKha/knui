@@ -53,7 +53,7 @@ pub(crate) struct Page {
     pub(crate) view: NativeView,
     pub(crate) title: String,
     pub(crate) url: String,
-    profile: Profile,
+    pub(crate) profile: Profile,
     /// Where to go once it is open.
     load: Option<String>,
     pub(crate) nav: Nav,
@@ -119,7 +119,11 @@ enum Told {
 pub(crate) enum Change {
     Titled,
     /// It has another address.
-    Moved(PageId),
+    Moved {
+        page: PageId,
+        /// Whether that is at another site. A later address can be back at the first one already.
+        leaves: bool,
+    },
     Pressed(PageId),
     TabbedOut {
         page: PageId,
@@ -524,6 +528,11 @@ impl Web {
         self.tell(Command::Act { page, site, act });
     }
 
+    /// Says whether agents may use an open page of the user.
+    pub(crate) fn lend(&mut self, page: PageId, lent: bool) {
+        self.tell(Command::Lend { page, lent });
+    }
+
     pub(crate) fn stop(&mut self, page: PageId) {
         self.tell(Command::Stop(page));
     }
@@ -665,8 +674,10 @@ impl Web {
                 Some(Change::Titled)
             }
             Event::Url { page: id, url } => {
-                self.pages.get_mut(&id)?.url = url;
-                Some(Change::Moved(id))
+                let page = self.pages.get_mut(&id)?;
+                let leaves = Site::of(&page.url) != Site::of(&url);
+                page.url = url;
+                Some(Change::Moved { page: id, leaves })
             }
             Event::Loading {
                 page: id,
@@ -854,6 +865,22 @@ mod tests {
         web.show_only(Some(PAGE));
         wait(&mut web);
         assert_eq!(allow(&mut web, 2), [1, 2]);
+    }
+
+    #[test]
+    fn a_page_leaves_its_site_even_if_it_comes_back_at_once() {
+        let mut web = asks_twice();
+        let mut leaves = |url: &str| {
+            let moved = web.receive(Event::Url {
+                page: PAGE,
+                url: url.into(),
+            });
+            matches!(moved, Some(Change::Moved { leaves: true, .. }))
+        };
+        assert!(leaves("https://a.example/"));
+        assert!(!leaves("https://a.example/b"));
+        assert!(leaves("https://b.example/"));
+        assert!(leaves("https://a.example/b"));
     }
 
     /// What the engine is told next of an open page, if anything.
