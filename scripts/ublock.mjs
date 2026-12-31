@@ -1,10 +1,10 @@
-// Part of adblock.sh: makes what it downloaded into the files that the web engine reads.
+// Part of ublock.sh: makes the page scripts of uBlock Origin into resources.json, which the web engine reads.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const folder = process.argv[2];
-const ublock = path.join(folder, "ublock/uBlock0.chromium");
+const ublock = path.join(folder, "uBlock0.chromium");
 const load = file => import(pathToFileURL(path.join(ublock, "js", file)));
 
 // Page scripts are functions that name the functions they use. Lists call them by name.
@@ -39,28 +39,3 @@ for (const [name, { alias = [], params }] of replacements) {
   });
 }
 fs.writeFileSync(path.join(folder, "resources.json"), JSON.stringify(resources));
-
-// What the lists can ask about the browser that reads them.
-const HAS = new Set(["env_chromium", "ext_ublock"]);
-
-/** The rules of a list that are for this engine: without the parts for other browsers. */
-function rulesFor(text, file) {
-  const rules = [], inside = [];
-  for (const line of text.split("\n")) {
-    const [, word, condition] = line.match(/^!#(if|else|endif)\b\s*(.*)/) ?? [];
-    if (word === "if") {
-      const any = condition.replace(/[()]/g, "").split("||").map(name => name.trim());
-      if (!any.every(name => /^!?\w+$/.test(name))) throw new Error(`${file}: can't read "${line}"`);
-      inside.push(any.some(name => name.startsWith("!") ? !HAS.has(name.slice(1)) : HAS.has(name)));
-    } else if (word === "else") inside.push(!inside.pop());
-    else if (word === "endif") inside.pop();
-    else if (inside.every(Boolean) && line && !line.startsWith("!")) rules.push(line);
-  }
-  if (inside.length) throw new Error(`${file}: an !#if has no end`);
-  return rules;
-}
-for (const [lists, to] of [["filters", "ublock.txt"], ["thirdparties", "easylist.txt"]]) {
-  const files = fs.readdirSync(path.join(folder, lists));
-  const rules = files.flatMap(file => rulesFor(fs.readFileSync(path.join(folder, lists, file), "utf8"), file));
-  fs.writeFileSync(path.join(folder, to), rules.join("\n") + "\n");
-}

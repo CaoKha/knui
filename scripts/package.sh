@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Knui and makes target/knui_amd64.deb of it, for Ubuntu 24.04 and newer. Run setup.sh first.
-# The package needs at least the libraries of the Ubuntu that it is made on.
+# The package needs at least the libraries of the Ubuntu that it is made on. Needs Node 22.13 or later.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 cd "$K"
@@ -8,7 +8,7 @@ cd "$K"
 ABOUT=0.9.3
 ABOUT_SHA256=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
 
-for tool in curl dpkg-deb dpkg-shlibdeps jq strip; do
+for tool in curl dpkg-deb dpkg-shlibdeps jq node python3 strip; do
   command -v "$tool" >/dev/null || { echo "Install $tool first." >&2; exit 1; }
 done
 about=$K/.local/tools/$ABOUT_SHA256
@@ -40,7 +40,9 @@ rm -r "$app"/{CMakeLists.txt,archive.json,cmake,include,libcef_dll}
 mv "$app/CREDITS.html" "$doc/chromium-credits.html"
 mv "$app/LICENSE.txt" "$doc/cef-license.txt"
 install -t "$app" target/release/{knui,knui-server,knui-web} scripts/adblock.sh
-install -m 644 -t "$app" scripts/adblock.mjs
+install -m 644 -t "$app" scripts/adblock.py
+scripts/ublock.sh "$app"
+mv "$app/resources-license.txt" "$doc/ublock-license.txt"
 strip --strip-unneeded "$app"/{knui,knui-server,knui-web,*.so*}
 ln -s /opt/knui/knui /opt/knui/knui-server "$root/usr/bin"
 
@@ -71,9 +73,9 @@ Homepage: https://github.com/CaoKha/knui
 Section: devel
 Priority: optional
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: ${linked#shlibs:Depends=}, $loaded, curl, git
+Depends: ${linked#shlibs:Depends=}, $loaded, curl, git, python3
 Recommends: apparmor, xwayland
-Suggests: gh, nodejs (>= 22.13)
+Suggests: gh
 Description: Coding agents beside live web pages
  A desktop app that runs coding agents in terminals, beside web pages in a
  Chromium of its own.

@@ -15,7 +15,7 @@ Then start Knui from the app menu, or with `knui ~/some/project https://example.
 
 The package also has the AppArmor profile that lets Chromium's sandbox run on Ubuntu. Elsewhere, [build it yourself](#build-it-yourself).
 
-Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList, now and again each week. It needs Node 22.13 or later. Knui uses new rules from its next start. The shield beside the address allows the ads of a site, for one that doesn't work without them:
+Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList, now and again each week. Knui uses new rules from its next start. The shield beside the address allows the ads of a site, for one that doesn't work without them:
 
 ```sh
 /opt/knui/adblock.sh && systemctl --user enable --now knui-adblock.timer
@@ -84,7 +84,7 @@ sudo install -m 644 packaging/apparmor/knui-web /etc/apparmor.d/ && sudo apparmo
 tests/run.sh sandbox
 ```
 
-`scripts/adblock.sh` fetches the rules for ads. For a timer and an entry in the app menu that use this folder, do this once, and again if the folder moves:
+`scripts/adblock.sh` fetches the rules for ads. Unlike in the package, it needs Node 22.13 or later, and so does `scripts/package.sh`. For a timer and an entry in the app menu that use this folder, do this once, and again if the folder moves:
 
 ```sh
 mkdir -p ~/.config/systemd/user && cp packaging/knui-adblock.timer ~/.config/systemd/user/
@@ -112,4 +112,4 @@ git tag v0.0.1 && git push origin v0.0.1
 
 ## License
 
-[Apache-2.0](LICENSE). The icons have [their own licenses](crates/knui/icons/LICENSES.md). What you send in to be included is under Apache-2.0 too, without any other terms, unless you say otherwise.
+[Apache-2.0](LICENSE). The icons have [their own licenses](crates/knui/icons/LICENSES.md), and the page scripts of uBlock Origin in the package are under GPL-3.0. What you send in to be included is under Apache-2.0 too, without any other terms, unless you say otherwise.

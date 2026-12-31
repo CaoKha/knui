@@ -8,8 +8,10 @@ on:
     paths:
       - .github/workflows/release.yml
       - packaging/**
+      - scripts/adblock.*
       - scripts/package.sh
       - scripts/setup.sh
+      - scripts/ublock.*
   workflow_dispatch:
 
 permissions: {}
@@ -53,6 +55,11 @@ jobs:
           ldd /opt/knui/knui /opt/knui/knui-server /opt/knui/knui-web /opt/knui/libcef.so > libraries.txt
           if grep 'not found' libraries.txt; then exit 1; fi
           sudo grep '^knui ' /sys/kernel/security/apparmor/profiles
+      - name: Get the rules for ads without Node
+        run: |
+          export PATH=/usr/bin:/bin
+          if command -v node; then exit 1; fi
+          /opt/knui/adblock.sh "$RUNNER_TEMP/adblock"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
