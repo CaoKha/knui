@@ -15,6 +15,8 @@ Then start Knui from the app menu, or with `knui ~/some/project https://example.
 
 The package also has the AppArmor profile that lets Chromium's sandbox run on Ubuntu. Elsewhere, [build it yourself](#build-it-yourself).
 
+The Chromium in the package has no H.264, AAC and HEVC, which are patented, so videos of sites that only have those don't play. Your own build has them.
+
 Pages load without ads and trackers once this has fetched the rules of [uBlock Origin](https://github.com/gorhill/uBlock) and EasyList, now and again each week. Knui uses new rules from its next start. The shield beside the address allows the ads of a site, for one that doesn't work without them:
 
 ```sh
@@ -74,7 +76,7 @@ tests/run.sh scroll                                 # on an invisible display; o
 tests/run.sh agent                                  # a real Claude Code session, with your login
 tests/run.sh all                                    # everything together, with an agent, for two hours
 tests/core.sh                                       # layout and terminals, on servers of its own
-scripts/gently.sh scripts/package.sh                # makes the package, target/knui_amd64.deb
+scripts/setup.sh package && scripts/gently.sh scripts/package.sh   # makes the package, target/knui_amd64.deb
 ```
 
 The web engine only runs with Chromium's sandbox on, which needs an AppArmor profile on Ubuntu. The one for your own build only covers a folder named `knui` in your home folder. Install it once, then check it:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Knui and makes target/knui_amd64.deb of it, for Ubuntu 24.04 and newer. Run setup.sh first.
+# Builds Knui and makes target/knui_amd64.deb of it, for Ubuntu 24.04 and newer. Run "setup.sh package" first.
 # The package needs at least the libraries of the Ubuntu that it is made on. Needs Node 22.13 or later.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
@@ -34,8 +34,10 @@ doc=$root/usr/share/doc/knui
 rm -rf "$root"
 mkdir -p "$app" "$doc" "$root"/{DEBIAN,usr/bin,usr/lib/systemd/user}
 
-# Chromium, without what is only for building.
-cp -R "$CEF_PATH/$cef/cef_linux_x86_64/." "$app"
+# The official Chromium, without what is only for building. It has the version that the programs are built with.
+[ "$(jq -r '.name | split("+")[0]' "$CEF_OFFICIAL/archive.json")" = "cef_binary_$cef" ] ||
+  { echo "Run scripts/setup.sh package first." >&2; exit 1; }
+cp -R "$CEF_OFFICIAL/." "$app"
 rm -r "$app"/{CMakeLists.txt,archive.json,cmake,include,libcef_dll}
 mv "$app/CREDITS.html" "$doc/chromium-credits.html"
 mv "$app/LICENSE.txt" "$doc/cef-license.txt"

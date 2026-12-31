@@ -44,7 +44,7 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has $version."; exit 1; }
       # No cache: what gets published is built from nothing but the repository and pinned downloads.
       - name: Get the build tools and Chromium
-        run: scripts/setup.sh
+        run: scripts/setup.sh package
       - name: Make the package
         run: scripts/package.sh
       - name: Install it

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Gets this folder ready to build: build tools and Chromium (CEF). Safe to run again.
+#   scripts/setup.sh [package]   with "package" also the Chromium that package.sh puts in the package
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 
-# A CEF build with the H.264, AAC and HEVC codecs, which the official ones leave out. The version must
-# be the one cef-dll-sys in Cargo.lock is made for.
+# Your own build gets a CEF build with the H.264, AAC and HEVC codecs. The package gets the official one of the same
+# version, without them: they are patented, and who distributes them may need a license. The version must be the one
+# cef-dll-sys in Cargo.lock is made for.
 CEF=158.0.7
 CEF_BUILD=$CEF+g8900448+chromium-158.0.8127.108
-CEF_SHA256=660cb52d5e8436c417173f503ef0ad0ebbb68bac2bd95da28665da672d2d6ff8
-CEF_RELEASES=https://github.com/anomalyco/cef-builds/releases/download
 WHEELS=https://files.pythonhosted.org/packages
 
 [ "$(uname -m)" = x86_64 ] || { echo "Only x86_64 is set up here." >&2; exit 1; }
@@ -43,23 +43,27 @@ get_tool ninja ninja-1.13.2.data/scripts/ninja \
 
 grep -q "+$CEF\"" < <(grep -A1 '^name = "cef-dll-sys"$' "$K/Cargo.lock") ||
   { echo "Cargo.lock's cef-dll-sys isn't made for CEF $CEF. Change the pins in this script with it." >&2; exit 1; }
-cef=$CEF_PATH/$CEF/cef_linux_x86_64
-# cef-dll-sys puts an official build here when cargo runs before this script.
-if [ "$(jq -r .sha256 "$cef/archive.json" 2>/dev/null)" != "$CEF_SHA256" ]; then
-  name=cef_binary_${CEF_BUILD}_linux64_minimal
+# Chromium in the layout that cef-dll-sys looks for: folder, address without the file's name, SHA-256.
+get_cef() {
+  local cef=$1 from=$2 sha=$3 name=cef_binary_${CEF_BUILD}_linux64_minimal
+  # cef-dll-sys puts an official build in its folder when cargo runs before this script.
+  [ "$(jq -r .sha256 "$cef/archive.json" 2>/dev/null)" != "$sha" ] || return 0
   # Unpacked beside its final place, so a stopped run leaves nothing that looks finished.
-  part=$CEF_PATH/part
+  local part=$cef.part
   rm -rf "$part"
-  mkdir -p "$part" "$(dirname "$cef")"
-  curl -fsSL --retry 3 -o "$part/$name.tar.bz2" "$CEF_RELEASES/$CEF_BUILD/${name//+/%2B}.tar.bz2"
-  echo "$CEF_SHA256  $part/$name.tar.bz2" | sha256sum --check --quiet
+  mkdir -p "$part"
+  curl -fsSL --retry 3 -o "$part/$name.tar.bz2" "$from/${name//+/%2B}.tar.bz2"
+  echo "$sha  $part/$name.tar.bz2" | sha256sum --check --quiet
   tar -xjf "$part/$name.tar.bz2" -C "$part"
-  # The layout cef-dll-sys looks for.
   mv "$part/$name/Resources"/* "$part/$name/"{CMakeLists.txt,cmake,include,libcef_dll,CREDITS.html,LICENSE.txt} "$part/$name/Release/"
-  jq -n --arg name "$name.tar.bz2" --arg sha1 "$(sha1sum "$part/$name.tar.bz2" | cut -d' ' -f1)" --arg sha256 "$CEF_SHA256" \
+  jq -n --arg name "$name.tar.bz2" --arg sha1 "$(sha1sum "$part/$name.tar.bz2" | cut -d' ' -f1)" --arg sha256 "$sha" \
     '{type: "minimal", name: $name, sha1: $sha1, sha256: $sha256}' > "$part/$name/Release/archive.json"
   rm -rf "$cef"
   mv "$part/$name/Release" "$cef"
   rm -rf "$part"
-fi
+}
+get_cef "$CEF_PATH/$CEF/cef_linux_x86_64" "https://github.com/anomalyco/cef-builds/releases/download/$CEF_BUILD" \
+  660cb52d5e8436c417173f503ef0ad0ebbb68bac2bd95da28665da672d2d6ff8
+[ "${1:-}" != package ] || get_cef "$CEF_OFFICIAL" https://cef-builds.spotifycdn.com \
+  c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085
 echo "Ready. Next: . scripts/env.sh && scripts/gently.sh cargo build --release"
