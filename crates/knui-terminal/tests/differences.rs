@@ -289,6 +289,22 @@ fn a_soft_reset_restores_the_caret_shape() {
     assert_eq!(terminal.caret(), Caret::default());
 }
 
+#[test]
+fn a_soft_reset_restores_the_ansi_palette() {
+    let terminal = terminal(10, 3, "\x1b]4;1;#123456\x07\x1b]11;#654321\x07\x1b[!p");
+    assert_eq!(
+        terminal.colour(Slot::Index(1)),
+        terminal.theme().colour(Slot::Index(1))
+    );
+    assert_eq!(terminal.colour(Slot::Background), [0x65, 0x43, 0x21]);
+}
+
+#[test]
+fn a_soft_reset_keeps_the_new_line_mode() {
+    let terminal = terminal(10, 3, "\x1b[20ha\x1b[!p\nb");
+    assert_eq!(lines(&terminal), ["a", "b", ""]);
+}
+
 /// Alacritty doesn't know this mode.
 #[test]
 fn a_program_can_ask_for_its_size() {

@@ -977,13 +977,15 @@ impl Sink for State {
                 self.modes.application_cursor = false;
                 self.modes.application_keypad = false;
                 self.modes.insert = false;
-                self.modes.new_line = false;
                 self.modes.origin = false;
                 self.modes.wrap = true;
                 self.region = Region {
                     start: 0,
                     end: self.grid.rows(),
                 };
+                for index in 0..=u8::MAX {
+                    self.colours.set(Slot::Index(index), None);
+                }
                 self.charset = 0;
                 self.caret = None;
                 for grid in [&mut self.grid, &mut self.hidden] {
