@@ -1,7 +1,10 @@
 //! What this terminal does on purpose, where Alacritty does something else or has no answer. The random
 //! commands of `compare.rs` leave these out.
 
-use knui_terminal::{Activity, LineId, Report, Screen, Size, Slot, Status, Terminal, Text, Theme};
+use knui_terminal::{
+    Activity, Caret, Colour, LineId, Report, Screen, Size, Slot, Status, Style, Terminal, Text,
+    Theme,
+};
 
 fn terminal(columns: u16, rows: u16, bytes: &str) -> Terminal {
     let mut terminal = Terminal::new(Size::new(columns, rows), 100, Theme::default());
@@ -247,6 +250,43 @@ fn tput_init_brings_back_the_cursor_and_normal_arrow_keys() {
     write(&mut terminal, "\x1b[!p\x1b[?3;4l\x1b[4l\x1b>");
     assert!(terminal.modes().cursor);
     assert!(!terminal.modes().application_cursor);
+}
+
+#[test]
+fn a_soft_reset_restores_the_pen_style() {
+    let terminal = terminal(10, 3, "\x1b[1;31mA\x1b[!pX");
+    let line = terminal.line(terminal.top()).expect("it is on the screen");
+    let old = line.letters().next().expect("there is a letter");
+    let new = line.letters().nth(1).expect("there is a letter");
+    assert!(old.style.bold && old.style.foreground == Colour::Index(1));
+    assert_eq!(new.style, Style::default());
+}
+
+#[test]
+fn a_soft_reset_restores_the_character_sets() {
+    for bytes in [
+        "\x1b(0\x1b[!pq",
+        "\x1b)0\x1b[!p\x0eq",
+        "\x1b)0\x0e\x1b[!p\x1b)0q",
+    ] {
+        assert_eq!(lines(&terminal(10, 3, bytes))[0], "q", "{bytes:?}");
+    }
+}
+
+#[test]
+fn a_soft_reset_saves_the_cursor_at_home_without_attributes() {
+    let mut terminal = terminal(10, 3, "\x1b[1;31m\x1b[3;4H\x1b7\x1b[!p\x1b8");
+    assert_eq!(cursor(&terminal), (0, 0));
+    write(&mut terminal, "X");
+    let line = terminal.line(terminal.top()).expect("it is on the screen");
+    let letter = line.letters().next().expect("there is a letter");
+    assert_eq!(letter.style, Style::default());
+}
+
+#[test]
+fn a_soft_reset_restores_the_caret_shape() {
+    let terminal = terminal(10, 3, "\x1b[5 q\x1b[!p");
+    assert_eq!(terminal.caret(), Caret::default());
 }
 
 /// Alacritty doesn't know this mode.

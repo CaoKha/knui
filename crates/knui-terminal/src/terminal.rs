@@ -984,6 +984,14 @@ impl Sink for State {
                     start: 0,
                     end: self.grid.rows(),
                 };
+                self.charset = 0;
+                self.caret = None;
+                for grid in [&mut self.grid, &mut self.hidden] {
+                    grid.cursor.pen.style = Style::default();
+                    grid.cursor.pen.id = None;
+                    grid.cursor.charsets = [Charset::Ascii; 4];
+                }
+                self.grid.saved = Cursor::default();
             }
             ([], b'c') if csi.number(0, 0) == 0 => self.answer(format_args!("{KIND}")),
             // The number is the version, which programs use to guess what works.
