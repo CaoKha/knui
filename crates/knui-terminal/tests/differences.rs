@@ -236,6 +236,19 @@ fn an_update_stops_where_it_ends() {
     assert!(terminal.modes().updating);
 }
 
+#[test]
+fn tput_init_brings_back_the_cursor_and_normal_arrow_keys() {
+    let mut terminal = terminal(10, 3, "kept\x1b[?25l\x1b[?1h\x1b[3;4r");
+    write(&mut terminal, "\x1b[!p");
+    assert!(terminal.modes().cursor);
+    assert!(!terminal.modes().application_cursor);
+    assert_eq!(lines(&terminal)[0], "kept");
+    write(&mut terminal, "\x1b[?25l\x1b[?1h");
+    write(&mut terminal, "\x1b[!p\x1b[?3;4l\x1b[4l\x1b>");
+    assert!(terminal.modes().cursor);
+    assert!(!terminal.modes().application_cursor);
+}
+
 /// Alacritty doesn't know this mode.
 #[test]
 fn a_program_can_ask_for_its_size() {
