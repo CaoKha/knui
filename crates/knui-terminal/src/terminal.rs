@@ -702,16 +702,6 @@ impl State {
             self.modes.mouse_form = if on { form } else { old.unwrap_or_default() };
         }
         match number {
-            3 => {
-                // Another width isn't possible, but the rest of it is.
-                self.region = Region {
-                    start: 0,
-                    end: self.grid.rows(),
-                };
-                self.go_to(0, 0);
-                let blank = self.blank();
-                self.grid.erase_rows(self.region.rows(), blank);
-            }
             6 if on => self.go_to(0, 0),
             12 => self.caret.get_or_insert_default().blinking = on,
             1049 if on != self.modes.alternate_screen => self.switch_screen(),

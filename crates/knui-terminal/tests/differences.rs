@@ -278,6 +278,26 @@ fn tput_init_brings_back_the_cursor_and_normal_arrow_keys() {
     write(&mut terminal, "\x1b[!p\x1b[?3;4l\x1b[4l\x1b>");
     assert!(terminal.modes().cursor);
     assert!(!terminal.modes().application_cursor);
+    assert_eq!(lines(&terminal), ["kept", "", ""]);
+}
+
+#[test]
+fn tput_init_keeps_the_screen_and_cursor() {
+    let terminal = terminal(10, 3, "one\r\n\x1b[!p\x1b[?3;4l\x1b[4l\x1b>");
+    assert_eq!(lines(&terminal), ["one", "", ""]);
+    assert_eq!(cursor(&terminal), (1, 0));
+}
+
+#[test]
+fn mode_3_keeps_the_screen_cursor_and_scroll_region() {
+    let mut terminal = terminal(10, 4, "top\r\nmid\r\nlow\r\nend\x1b[2;4r\x1b[2;1H");
+    for bytes in ["\x1b[?3l", "\x1b[?3h", "\x1b[?3l"] {
+        write(&mut terminal, bytes);
+        assert_eq!(lines(&terminal), ["top", "mid", "low", "end"], "{bytes:?}");
+        assert_eq!(cursor(&terminal), (1, 0), "{bytes:?}");
+    }
+    write(&mut terminal, "\x1b[S");
+    assert_eq!(lines(&terminal), ["top", "low", "end", ""]);
 }
 
 #[test]
