@@ -972,6 +972,29 @@ impl Sink for State {
                 let on = mode_number(self.private_mode(number));
                 self.answer(format_args!("\x1b[?{number};{on}$y"));
             }
+            (b"!", b'p') => {
+                self.modes.cursor = true;
+                self.modes.application_cursor = false;
+                self.modes.application_keypad = false;
+                self.modes.insert = false;
+                self.modes.origin = false;
+                self.modes.wrap = true;
+                self.region = Region {
+                    start: 0,
+                    end: self.grid.rows(),
+                };
+                for index in 0..=u8::MAX {
+                    self.colours.set(Slot::Index(index), None);
+                }
+                self.charset = 0;
+                self.caret = None;
+                for grid in [&mut self.grid, &mut self.hidden] {
+                    grid.cursor.pen.style = Style::default();
+                    grid.cursor.pen.id = None;
+                    grid.cursor.charsets = [Charset::Ascii; 4];
+                }
+                self.grid.saved = Cursor::default();
+            }
             ([], b'c') if csi.number(0, 0) == 0 => self.answer(format_args!("{KIND}")),
             // The number is the version, which programs use to guess what works.
             (b">", b'c') if csi.number(0, 0) == 0 => self.answer(format_args!("\x1b[>0;2600;1c")),
