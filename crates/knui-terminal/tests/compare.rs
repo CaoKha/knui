@@ -141,7 +141,7 @@ fn osc(rng: &mut Rng) -> String {
 }
 
 /// The next command, or `None` for one that Alacritty is known to do differently.
-fn command(rng: &mut Rng, size: Size, theirs: &Alacritty) -> Option<String> {
+fn command(rng: &mut Rng, size: Size, theirs: &Alacritty, margins: &mut bool) -> Option<String> {
     let (n, m) = (number(rng, size), number(rng, size));
     let (row, column, full) = theirs.cursor();
     let origin = theirs.has(TermMode::ORIGIN);
@@ -163,7 +163,7 @@ fn command(rng: &mut Rng, size: Size, theirs: &Alacritty) -> Option<String> {
         31..36 => {
             let last = char::from(*rng.choice(b"ABCDEFGade`f")?);
             // In origin mode Alacritty adds the start of the region again.
-            if origin && "ABEFGe`".contains(last) {
+            if (origin && "ABEFGe`".contains(last)) || (*margins && "ABEF".contains(last)) {
                 return None;
             }
             format!("\x1b[{n}{last}")
@@ -201,6 +201,20 @@ fn command(rng: &mut Rng, size: Size, theirs: &Alacritty) -> Option<String> {
             if count >= rows && end > rows {
                 return None;
             }
+            let param = |text: &str| -> u16 {
+                text.bytes().fold(0_u16, |value, byte| {
+                    value
+                        .saturating_mul(10)
+                        .saturating_add((byte - b'0').into())
+                })
+            };
+            let top = param(&n);
+            let start = usize::from(if top == 0 { 1 } else { top }) - 1;
+            let bottom = param(&m);
+            let end = usize::from(if bottom == 0 { u16::MAX } else { bottom }).min(rows);
+            if start + 1 < end {
+                *margins = start != 0 || end != rows;
+            }
             format!("\x1b[{n};{m}r")
         }
         51 | 52 => {
@@ -211,7 +225,11 @@ fn command(rng: &mut Rng, size: Size, theirs: &Alacritty) -> Option<String> {
                 2004, 999,
             ];
             let on = if rng.u8(..3) > 0 { 'h' } else { 'l' };
-            format!("\x1b[?{};{}{on}", rng.choice(modes)?, rng.choice(modes)?)
+            let (a, b) = (rng.choice(modes)?, rng.choice(modes)?);
+            if a == 3 || b == 3 {
+                *margins = false;
+            }
+            format!("\x1b[?{a};{b}{on}")
         }
         53 => format!("\x1b[4{}", if rng.bool() { 'h' } else { 'l' }),
         54 => rng
@@ -273,7 +291,10 @@ fn command(rng: &mut Rng, size: Size, theirs: &Alacritty) -> Option<String> {
             format!("{start}{n}{last}{end}")
         }
         _ => match rng.u8(..20) {
-            0 => "\x1bc".into(),
+            0 => {
+                *margins = false;
+                "\x1bc".into()
+            }
             1 => "\x1b#8".into(),
             _ => return None,
         },
@@ -288,11 +309,12 @@ fn compare(seed: u64) {
         Alacritty::new(size, HISTORY),
     );
     let (mut reader, mut all) = (Reader::default(), Vec::new());
+    let mut margins = false;
     for _ in 0..LENGTH {
         let command = match rng.u8(..40) {
             0 if theirs.has(TermMode::INSERT) => None,
             0 => Some(bad_text(&mut rng)),
-            _ => command(&mut rng, size, &theirs).map(String::into_bytes),
+            _ => command(&mut rng, size, &theirs, &mut margins).map(String::into_bytes),
         };
         let Some(command) = command else {
             continue;
