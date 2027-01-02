@@ -127,6 +127,34 @@ fn moves_stay_in_the_region_in_origin_mode() {
     // The row counts from the region too, or a program that goes back there ends up somewhere else.
     write(&mut terminal, "\x1b[6n");
     assert_eq!(answers(&mut terminal), "\x1b[4;1R");
+    write(&mut terminal, "\x1b[9e");
+    assert_eq!(cursor(&terminal), (6, 0));
+}
+
+#[test]
+fn moves_stop_at_the_region_without_origin_mode() {
+    let mut terminal = terminal(10, 6, "\x1b[2;5r\x1b[4;1H");
+    assert_eq!(cursor(&terminal), (3, 0));
+    for (bytes, place) in [
+        ("\x1b[9A", (1, 0)),
+        ("\x1b[9B", (4, 0)),
+        ("\x1b[9F", (1, 0)),
+        ("\x1b[9E", (4, 0)),
+        ("\x1b[9e", (5, 0)),
+        ("\x1b[1;1H\x1b[9B", (4, 0)),
+        ("\x1b[6;1H\x1b[9A", (1, 0)),
+    ] {
+        write(&mut terminal, bytes);
+        assert_eq!(cursor(&terminal), place, "{bytes:?}");
+    }
+}
+
+#[test]
+fn a_header_stays_when_the_cursor_moves_up_past_it() {
+    let mut terminal = terminal(10, 5, "\x1b[H\x1b[2Jheader\x1b[2;5r\x1b[4;1H\x1b[9Atext\n");
+    assert_eq!(lines(&terminal), ["header", "text", "", "", ""]);
+    write(&mut terminal, "\x1b[r");
+    assert_eq!(lines(&terminal), ["header", "text", "", "", ""]);
 }
 
 /// Alacritty takes one below the screen, and then nothing scrolls.

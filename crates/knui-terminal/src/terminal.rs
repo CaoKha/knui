@@ -591,9 +591,23 @@ impl State {
 
     /// Down for positive numbers.
     fn move_rows(&mut self, count: isize) {
-        let reach = self.reach();
-        let row = self.grid.cursor.row.saturating_add_signed(count);
-        self.grid.cursor.row = row.clamp(reach.start, reach.end - 1);
+        let row = self.grid.cursor.row;
+        let next = if count < 0 {
+            let min = if row < self.region.start {
+                0
+            } else {
+                self.region.start
+            };
+            row.saturating_sub(count.unsigned_abs()).max(min)
+        } else {
+            let max = if row >= self.region.end {
+                self.grid.rows() - 1
+            } else {
+                self.region.end - 1
+            };
+            row.saturating_add(count as usize).min(max)
+        };
+        self.grid.cursor.row = next;
         self.grid.cursor.full = false;
     }
 
@@ -878,7 +892,17 @@ impl Sink for State {
         let Cursor { row, column, .. } = self.grid.cursor;
         match (csi.marks(), csi.last) {
             ([], b'A') => self.move_rows(-(count as isize)),
-            ([], b'B' | b'e') => self.move_rows(count as isize),
+            ([], b'B') => self.move_rows(count as isize),
+            ([], b'e') => {
+                let start = self.reach().start;
+                let row = self
+                    .grid
+                    .cursor
+                    .row
+                    .saturating_sub(start)
+                    .saturating_add(count);
+                self.go_to_row(row);
+            }
             ([], b'C' | b'a') => self.go_to_column(column + count),
             ([], b'D') => self.go_to_column(column.saturating_sub(count)),
             ([], b'E') => {
