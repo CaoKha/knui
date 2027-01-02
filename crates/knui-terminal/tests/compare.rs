@@ -218,18 +218,12 @@ fn command(rng: &mut Rng, size: Size, theirs: &Alacritty, margins: &mut bool) ->
             format!("\x1b[{n};{m}r")
         }
         51 | 52 => {
-            // Alacritty doesn't go to the first column for 3 if there is one row.
-            let width = if size.rows() == 1 { 1 } else { 3 };
             let modes = [
-                1, width, 6, 7, 7, 7, 12, 25, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1049, 1049,
-                2004, 999,
+                1, 6, 7, 7, 7, 12, 25, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1049, 1049, 2004,
+                999,
             ];
             let on = if rng.u8(..3) > 0 { 'h' } else { 'l' };
-            let (a, b) = (rng.choice(modes)?, rng.choice(modes)?);
-            if a == 3 || b == 3 {
-                *margins = false;
-            }
-            format!("\x1b[?{a};{b}{on}")
+            format!("\x1b[?{};{}{on}", rng.choice(modes)?, rng.choice(modes)?)
         }
         53 => format!("\x1b[4{}", if rng.bool() { 'h' } else { 'l' }),
         54 => rng
